@@ -45,7 +45,7 @@ import re
 import sys
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 
 
 # --- CONFIG : schema de scan externalise (multi-dev / depot partage) ---
@@ -60,13 +60,9 @@ PROJECT_SLUG_SUFFIX = os.environ.get(
 )
 # Racine des skills scannees (vide = ~/.claude/skills).
 SKILLS_ROOT_OVERRIDE = os.environ.get("AUDIT_DETTE_SKILLS_ROOT", "")
-# Manifest des skills purgees (un nom de dossier par ligne) : un nom qui y figure reste
-# une skill "connue" pour S1 (copie du SKILL.md d'une skill purgee). Vide = chemin par
-# defaut du schema de l'auteur, relatif au workspace ; absent = aucun nom purge connu.
-PURGED_MANIFEST_OVERRIDE = os.environ.get("AUDIT_DETTE_PURGED_MANIFEST", "")
-PURGED_MANIFEST_DEFAULT_RELPATH = (
-    "wincorp-ratatoskr", ".claude", "skills-snapshot", ".purged.txt"
-)
+# Manifest des skills purgees : resolu a l'appel par purged_manifest_path() (variable
+# AUDIT_DETTE_PURGED_MANIFEST, sinon miroir perso declare par le profil dev local).
+PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".claude", "profile.env")
 
 
 # Binaires sous enforcement (miroir du hook de pre-check des binaires)
@@ -464,31 +460,61 @@ def resolve_skills_root() -> str:
     return SKILLS_ROOT_OVERRIDE or os.path.join(home(), ".claude", "skills")
 
 
-def purged_manifest_path(workspace_root: str) -> str:
-    """Manifest des skills purgees : AUDIT_DETTE_PURGED_MANIFEST, sinon schema de l'auteur."""
-    if PURGED_MANIFEST_OVERRIDE:
-        return PURGED_MANIFEST_OVERRIDE
-    return os.path.join(workspace_root, *PURGED_MANIFEST_DEFAULT_RELPATH)
+def _profile_value(key: str, profile_path: str) -> str:
+    """Valeur d'une cle du profil dev local, lu sans etre source (guillemets retires)."""
+    try:
+        with open(profile_path, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().replace('"', "").replace("'", "")
+    except OSError:
+        return ""  # profil absent ou illisible : cle non declaree
+    return ""
+
+
+def purged_manifest_path(
+    workspace_root: str,
+    environ: Mapping[str, str] | None = None,
+    profile_path: str | None = None,
+) -> str:
+    """Chemin du manifest des skills purgees, ou "" si rien n'est configure.
+
+    Ordre : AUDIT_DETTE_PURGED_MANIFEST, puis le miroir perso declare (DEV_PERSONAL_REPO,
+    environnement puis profil dev local, meme resolution que personal-sync.sh) :
+    <workspace>/<nom du miroir>/.claude/skills-snapshot/.purged.txt. Aucun nom en dur.
+    """
+    env = os.environ if environ is None else environ
+    explicit = env.get("AUDIT_DETTE_PURGED_MANIFEST", "")
+    if explicit:
+        return explicit
+    repo = env.get("DEV_PERSONAL_REPO", "") or _profile_value(
+        "DEV_PERSONAL_REPO", profile_path or PROFILE_PATH
+    )
+    name = repo.strip().rstrip("/").rsplit("/", 1)[-1]
+    if not name:
+        return ""
+    return os.path.join(workspace_root, name, ".claude", "skills-snapshot", ".purged.txt")
 
 
 def load_purged_names(manifest_path: str) -> set[str]:
     """Noms de dossiers du manifest des skills purgees (un par ligne).
 
     Meme filtre que le garde bash : lignes vides, commentaires `#`, noms avec `/`,
-    `.` et `..` ignores ; fin de ligne CRLF toleree. Manifest absent : ensemble vide.
+    `.` et `..` ignores. Le mode texte absorbe les fins de ligne CRLF. Manifest absent
+    ou chemin vide : ensemble vide.
     """
     names: set[str] = set()
+    if not manifest_path:
+        return names
     try:
         with open(manifest_path, "r", encoding="utf-8", errors="replace") as fh:
             for raw in fh:
                 name = raw.rstrip("\n")
-                if name.endswith("\r"):
-                    name = name[:-1]
                 if not name or name.startswith("#") or "/" in name or name in (".", ".."):
                     continue
                 names.add(name)
     except OSError:
-        return set()
+        return set()  # manifest absent ou illisible : aucun nom purge connu (signale au rapport)
     return names
 
 
@@ -788,6 +814,22 @@ def scan_dead_refs(rules_root: str, memory_root: str) -> list[tuple[str, str]]:
     return dead
 
 
+def manifest_status(stats: dict, short: bool = False) -> str:
+    """Etat du manifest des skills purgees, pour le resume (short) ou le rapport."""
+    path = stats["purged_manifest"]
+    if not path:
+        if short:
+            return "non configure"
+        return ("non configure (ni AUDIT_DETTE_PURGED_MANIFEST ni DEV_PERSONAL_REPO) : "
+                "copie du SKILL.md d'une skill purgee non detectable")
+    if stats["purged_manifest_found"]:
+        return f"{stats['purged_names']} noms" if short else (
+            f"`{path}` ({stats['purged_names']} noms)")
+    if short:
+        return "absent"
+    return f"absent : `{path}` (copie du SKILL.md d'une skill purgee non detectable)"
+
+
 def render_summary(stats: dict) -> str:
     lines = [
         f"Dette totale : {stats['total']} entrees ({stats['total_tracked']} tracees, "
@@ -798,7 +840,8 @@ def render_summary(stats: dict) -> str:
         f"Frontmatter mismatch : {stats['frontmatter_mismatch']}",
         f"Content anomalies : {stats['content_anomalies']}",
         f"Fichiers de skills corrompus : {stats['skill_file_corruption']} "
-        f"({stats['skill_files_examined']} .md examines)",
+        f"({stats['skill_files_examined']} .md examines ; manifest des purgees : "
+        f"{manifest_status(stats, short=True)})",
         f"Refs path:line mortes : {stats['dead_refs']}",
         f"Marqueurs debug : console.log={stats['console_log']}, "
         f"debugger={stats['debugger']}, pdb={stats['pdb']}",
@@ -853,13 +896,9 @@ def render_full_report(stats: dict, today: str) -> str:
     lines.append("")
 
     lines.append("## Fichiers de skills corrompus (decalage entre fichiers d'un dossier)")
-    if stats["purged_manifest"]:
-        manifest = f"`{stats['purged_manifest']}` ({stats['purged_names']} noms)"
-    else:
-        manifest = "absent (copie du SKILL.md d'une skill purgee non detectable)"
     lines.append(
         f"- {stats['skill_files_examined']} fichiers .md examines sous "
-        f"`{stats['skills_root']}` ; manifest des skills purgees : {manifest}"
+        f"`{stats['skills_root']}` ; manifest des skills purgees : {manifest_status(stats)}"
     )
     for alert in stats["corruption_alerts"]:
         lines.append(f"- {alert}")
@@ -978,6 +1017,12 @@ def compute_stats() -> dict:
     corruption_alerts_list = corruption_alerts(
         corruption_canary_bites(), skill_files_examined, skills_root
     )
+    explicit_manifest = os.environ.get("AUDIT_DETTE_PURGED_MANIFEST", "")
+    if explicit_manifest and not os.path.isfile(explicit_manifest):
+        corruption_alerts_list.append(
+            f"[skip-anomalie] manifest des skills purgees introuvable : {explicit_manifest} "
+            "(AUDIT_DETTE_PURGED_MANIFEST)"
+        )
 
     # Refs path:line mortes
     dead_refs_list = scan_dead_refs(rules_root, memory_root) if memory_root else []
@@ -1026,7 +1071,8 @@ def compute_stats() -> dict:
         "skill_file_corruption_list": skill_file_corruption_list,
         "skill_files_examined": skill_files_examined,
         "corruption_alerts": corruption_alerts_list,
-        "purged_manifest": purged_manifest if os.path.isfile(purged_manifest) else "",
+        "purged_manifest": purged_manifest,
+        "purged_manifest_found": bool(purged_manifest) and os.path.isfile(purged_manifest),
         "purged_names": len(purged_names),
         "dead_refs": len(dead_refs_list),
         "dead_refs_list": dead_refs_list,
@@ -1267,6 +1313,34 @@ def run_selftest() -> int:
     check(bool(corruption_alerts(True, 0, "racine")) and not corruption_alerts(True, 3, "racine")
           and bool(corruption_alerts(False, 3, "racine")),
           "alertes : scan vide ou canari muet signales, scan sain silencieux")
+
+    print("--- manifest des purgees")
+    with tempfile.TemporaryDirectory(prefix="audit-dette-manifest-") as mtmp:
+        manifest = os.path.join(mtmp, "purged.txt")
+        with open(manifest, "wb") as fh:
+            fh.write(b"zulu\r\n#commentaire\r\nfoo/bar\r\n..\r\nyankee\r\n")
+        check(load_purged_names(manifest) == {"zulu", "yankee"},
+              "manifest CRLF lu : commentaire, nom avec / et .. ecartes")
+        profile = os.path.join(mtmp, "profile.env")
+        with open(profile, "w", encoding="utf-8") as fh:
+            fh.write('DEV_NAME=x\nDEV_PERSONAL_REPO="owner/miroir-x"\r\n')
+        ws = os.path.join(mtmp, "ws")
+
+        def derived(name: str) -> str:
+            return os.path.join(ws, name, ".claude", "skills-snapshot", ".purged.txt")
+
+        check(purged_manifest_path(ws, environ={}, profile_path=profile) == derived("miroir-x"),
+              "manifest deduit du miroir perso declare au profil (DEV_PERSONAL_REPO)")
+        check(purged_manifest_path(ws, environ={"DEV_PERSONAL_REPO": "o/env-y"},
+                                   profile_path=profile) == derived("env-y"),
+              "DEV_PERSONAL_REPO de l'environnement prime sur le profil")
+        check(purged_manifest_path(ws, environ={"AUDIT_DETTE_PURGED_MANIFEST": manifest,
+                                                "DEV_PERSONAL_REPO": "o/env-y"},
+                                   profile_path=profile) == manifest,
+              "AUDIT_DETTE_PURGED_MANIFEST prime sur le miroir perso")
+        check(purged_manifest_path(ws, environ={},
+                                   profile_path=os.path.join(mtmp, "absent.env")) == "",
+              "aucun miroir declare : manifest non configure, aucun nom en dur")
 
     print("--- parc reel")
     root = resolve_skills_root()

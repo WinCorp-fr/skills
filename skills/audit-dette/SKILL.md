@@ -29,7 +29,7 @@ Le scanner résout son schéma au runtime depuis l'environnement du dev courant.
 | `AUDIT_DETTE_NOTE_PREFIX` | préfixe des notes scannées pour refs mortes | `feedback_` |
 | `AUDIT_DETTE_SLUG_SUFFIX` | suffixe du slug projet (dossier mémoire) | `-Documents-<workspace>` |
 | `AUDIT_DETTE_SKILLS_ROOT` | racine des skills scannées | `~/.claude/skills` |
-| `AUDIT_DETTE_PURGED_MANIFEST` | manifest des skills purgées (un nom de dossier par ligne) : une copie de leur SKILL.md reste détectée | `<workspace>/wincorp-ratatoskr/.claude/skills-snapshot/.purged.txt` (absent : signalé au rapport) |
+| `AUDIT_DETTE_PURGED_MANIFEST` | manifest des skills purgées (un nom de dossier par ligne) : une copie de leur SKILL.md reste détectée | `<workspace>/<miroir perso>/.claude/skills-snapshot/.purged.txt`, miroir déduit de `DEV_PERSONAL_REPO` (environnement, puis `~/.claude/profile.env`) ; rien de déclaré : non configuré, signalé au résumé et au rapport |
 
 ## Procédure — Exécuter dans l'ordre
 
