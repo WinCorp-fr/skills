@@ -44,8 +44,19 @@ if [ ! -f "$SCAN_PY" ]; then
   exit 1
 fi
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "[skip-anomalie] python3 absent — installer Python 3.10+"
+# Interpréteur : sonde RÉELLE, `python` d'abord puis `python3`. `command -v` prouve la présence,
+# pas l'exécution : sous Windows, python3 peut être l'alias du Store, qui pend ou refuse.
+PY=""
+for _cand in python python3; do
+  command -v "$_cand" >/dev/null 2>&1 || continue   # absent : candidat suivant
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 5 "$_cand" -c "import sys" >/dev/null 2>&1 && { PY="$_cand"; break; }   # sonde bornée : un alias qui pend échoue en 5 s
+  else
+    "$_cand" -c "import sys" >/dev/null 2>&1 && { PY="$_cand"; break; }   # pas de timeout sur ce poste : sonde simple
+  fi
+done
+if [ -z "$PY" ]; then
+  echo "[skip-anomalie] aucun interpréteur Python exécutable (python, python3) : installer Python 3.10+"
   exit 1
 fi
 
@@ -53,7 +64,7 @@ fi
 #        | --selftest (auto-vérification du détecteur de corruption, cf section dédiée)
 # Code retour 2 : détecteur de corruption inopérant ou scan vide (ligne [skip-anomalie]).
 MODE="${1:---full}"
-python3 "$SCAN_PY" "$MODE"
+"$PY" "$SCAN_PY" "$MODE"
 ```
 
 ### Étape 1bis — Garde anti-drift des templates SDD
@@ -126,7 +137,7 @@ Un détecteur cassé rend « 0 constat », exactement comme un parc sain. Deux g
 - **À la demande**, après toute modification de `scan.py` ou quand le résumé porte une ligne `[skip-anomalie]` :
 
 ```bash
-python3 "$SCAN_PY" --selftest   # 0 = vert, 1 = au moins un cas en échec, 2 = ABORT (détecteur muet ou sans lecture)
+"$PY" "$SCAN_PY" --selftest   # interpréteur de l'étape 1 ; 0 = vert, 1 = au moins un cas en échec, 2 = ABORT (détecteur muet ou sans lecture)
 ```
 
 Le selftest commence par une sentinelle (anomalie plantée non vue = ABORT, aucun verdict fiable), rejoue ensuite les cas du harnais du garde de sync (chaque signal, exemptions, élagage `.git*` et `__pycache__`, fins de ligne CRLF, fenêtre de 25 lignes, seuil de 200 octets, manifest des purgées), puis juge le parc réel : le scan ne doit pas être vide, et le nombre de `.md` lus doit égaler un comptage indépendant. Là où le garde de sync des skills est installé, son harnais vérifie en plus que Python et bash signalent les mêmes dossiers.
@@ -137,4 +148,4 @@ Le selftest commence par une sentinelle (anomalie plantée non vue = ABORT, aucu
 - Le rapport markdown est versionné dans le workspace pour traçabilité historique.
 - `dette-tracker.jsonl` est append-only — l'audit lit, ne réécrit pas.
 - Premier passage (tracker absent) : message neutre, pas d'alerte.
-- Pre-check `python3` obligatoire — si absent, skip-anomalie.
+- Interpréteur résolu par sonde réelle (`python` puis `python3`, 5 s au plus) : si aucun ne s'exécute, skip-anomalie. Jamais `command -v` seul comme preuve.
