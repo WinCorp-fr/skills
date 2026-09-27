@@ -44,26 +44,28 @@ if [ ! -f "$SCAN_PY" ]; then
   exit 1
 fi
 
-# Interpréteur : sonde RÉELLE, `python` d'abord puis `python3`. `command -v` prouve la présence,
-# pas l'exécution : sous Windows, python3 peut être l'alias du Store, qui pend ou refuse.
+# Interpréteur : sonde RÉELLE (exécution ET version utile), `python` d'abord puis `python3`.
+# `command -v` prouve la présence, pas l'exécution : sous Windows, python3 peut être l'alias du
+# Store (il pend ou refuse), et un vieux `python` en tête du PATH ne doit pas masquer un python3 valable.
+_PROBE='import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)'
+_TO=""
+if timeout 1 true >/dev/null 2>&1; then _TO="timeout 5"; fi   # vrai timeout GNU ; le timeout.exe de Windows échoue ici
 PY=""
 for _cand in python python3; do
   command -v "$_cand" >/dev/null 2>&1 || continue   # absent : candidat suivant
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 5 "$_cand" -c "import sys" >/dev/null 2>&1 && { PY="$_cand"; break; }   # sonde bornée : un alias qui pend échoue en 5 s
-  else
-    "$_cand" -c "import sys" >/dev/null 2>&1 && { PY="$_cand"; break; }   # pas de timeout sur ce poste : sonde simple
-  fi
+  $_TO "$_cand" -c "$_PROBE" >/dev/null 2>&1 && { PY="$_cand"; break; }   # pend, refuse ou trop ancien : candidat suivant
 done
+unset _cand _TO _PROBE
 if [ -z "$PY" ]; then
-  echo "[skip-anomalie] aucun interpréteur Python exécutable (python, python3) : installer Python 3.10+"
+  echo "[skip-anomalie] aucun interpréteur Python 3.9+ exécutable (python, python3)"
   exit 1
 fi
 
 # Mode : --summary (stats compactes) | --full (rapport markdown complet, défaut)
-#        | --selftest (auto-vérification du détecteur de corruption, cf section dédiée)
+#        | --selftest (auto-vérification du détecteur de corruption, cf section dédiée).
+# AUDIT_DETTE_MODE prime sur $1 : un agent qui lance ce bloc n'a pas d'argument positionnel.
 # Code retour 2 : détecteur de corruption inopérant ou scan vide (ligne [skip-anomalie]).
-MODE="${1:---full}"
+MODE="${AUDIT_DETTE_MODE:-${1:---full}}"
 "$PY" "$SCAN_PY" "$MODE"
 ```
 
@@ -134,11 +136,7 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 Un détecteur cassé rend « 0 constat », exactement comme un parc sain. Deux gardes empêchent ce faux vert :
 
 - **À chaque scan** (`--summary`, `--full`) : un canari, copie de SKILL.md plantée dans un dossier temporaire, doit être détecté, et au moins un `.md` doit être lu sous la racine des skills. Sinon : ligne `[skip-anomalie]` et code retour 2.
-- **À la demande**, après toute modification de `scan.py` ou quand le résumé porte une ligne `[skip-anomalie]` :
-
-```bash
-"$PY" "$SCAN_PY" --selftest   # interpréteur de l'étape 1 ; 0 = vert, 1 = au moins un cas en échec, 2 = ABORT (détecteur muet ou sans lecture)
-```
+- **À la demande**, après toute modification de `scan.py` ou quand le résumé porte une ligne `[skip-anomalie]` : relancer le bloc de l'étape 1 avec `AUDIT_DETTE_MODE=--selftest` en tête de commande (même résolution d'interpréteur). Codes : 0 = vert, 1 = au moins un cas en échec, 2 = ABORT (détecteur muet ou sans lecture).
 
 Le selftest commence par une sentinelle (anomalie plantée non vue = ABORT, aucun verdict fiable), rejoue ensuite les cas du harnais du garde de sync (chaque signal, exemptions, élagage `.git*` et `__pycache__`, fins de ligne CRLF, fenêtre de 25 lignes, seuil de 200 octets, manifest des purgées), puis juge le parc réel : le scan ne doit pas être vide, et le nombre de `.md` lus doit égaler un comptage indépendant. Là où le garde de sync des skills est installé, son harnais vérifie en plus que Python et bash signalent les mêmes dossiers.
 
@@ -148,4 +146,4 @@ Le selftest commence par une sentinelle (anomalie plantée non vue = ABORT, aucu
 - Le rapport markdown est versionné dans le workspace pour traçabilité historique.
 - `dette-tracker.jsonl` est append-only — l'audit lit, ne réécrit pas.
 - Premier passage (tracker absent) : message neutre, pas d'alerte.
-- Interpréteur résolu par sonde réelle (`python` puis `python3`, 5 s au plus) : si aucun ne s'exécute, skip-anomalie. Jamais `command -v` seul comme preuve.
+- Interpréteur résolu par sonde réelle (`python` puis `python3`, Python 3.9 au minimum, 5 s par candidat quand un `timeout` GNU est disponible) : si aucun ne convient, skip-anomalie. Jamais `command -v` seul comme preuve.
