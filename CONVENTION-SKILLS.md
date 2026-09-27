@@ -6,8 +6,9 @@ tier: shared
 
 > Déplacé depuis `wincorp-workspace/.claude/rules/05-skill-writing.md` le 2026-08-11
 > (dégraissage vague 1, item R5a : 128 lignes chargées à CHAQUE session pour un usage
-> ~1×/mois — le préambule de session n'est pas gratuit). Contenu inchangé hors 2 fixes :
-> réf sandbox bmad morte supprimée (R5b), chemin racine variabilisé (R5c).
+> ~1×/mois : le préambule de session n'est pas gratuit). Contenu inchangé hors 3 fixes :
+> réf sandbox bmad morte supprimée (R5b), chemin racine variabilisé (R5c), valeurs de
+> `current_domain` rendues génériques (2026-09-27, dépôt public).
 > Source : patterns extraits de BMAD-METHOD v6 (2026-04-08), adaptés à l'écosystème Yggdrasil.
 > À appliquer pour toute **nouvelle** skill et lors du refactor des skills existantes.
 
@@ -57,7 +58,7 @@ Toute skill qui dépend du contexte projet charge ses variables explicitement :
 ## INITIALIZATION
 
 ### Configuration Loading
-- `current_domain` (une valeur parmi les domaines déclarés dans le profil local, ex. `domaine-a` | `domaine-b`)
+- `current_domain` (domaine métier de la session, une valeur parmi ceux de l'écosystème, ex. `domaine-a` | `domaine-b`)
 - `current_client` (si applicable)
 - `communication_language` = FR
 - `date` = système
