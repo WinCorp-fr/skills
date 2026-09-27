@@ -29,7 +29,7 @@ Le scanner résout son schéma au runtime depuis l'environnement du dev courant.
 | `AUDIT_DETTE_NOTE_PREFIX` | préfixe des notes scannées pour refs mortes | `feedback_` |
 | `AUDIT_DETTE_SLUG_SUFFIX` | suffixe du slug projet (dossier mémoire) | `-Documents-<workspace>` |
 | `AUDIT_DETTE_SKILLS_ROOT` | racine des skills scannées | `~/.claude/skills` |
-| `AUDIT_DETTE_PURGED_MANIFEST` | manifest des skills purgées (un nom de dossier par ligne) : une copie de leur SKILL.md reste détectée | `<workspace>/<miroir perso>/.claude/skills-snapshot/.purged.txt`, miroir déduit de `DEV_PERSONAL_REPO` (environnement, puis `~/.claude/profile.env`) ; rien de déclaré : non configuré, signalé au résumé et au rapport |
+| `AUDIT_DETTE_PURGED_MANIFEST` | manifest des skills purgées (un nom de dossier par ligne) : une copie de leur SKILL.md reste détectée | `~/Documents/<workspace>/<miroir perso>/.claude/skills-snapshot/.purged.txt` (workspace canonique, jamais le répertoire courant), miroir déduit de `DEV_PERSONAL_REPO` (environnement, puis `~/.claude/profile.env`) ; rien de déclaré : non configuré, signalé au résumé et au rapport ; manifest explicite introuvable, miroir déclaré introuvable ou manifest illisible : `[skip-anomalie]` |
 
 ## Procédure — Exécuter dans l'ordre
 
@@ -40,7 +40,7 @@ SKILL_DIR="$HOME/.claude/skills/audit-dette"
 SCAN_PY="$SKILL_DIR/scan.py"
 
 if [ ! -f "$SCAN_PY" ]; then
-  echo "[skip-anomalie] scan.py absent dans $SKILL_DIR — skill non installé correctement"
+  echo "[skip-anomalie] scan.py absent dans $SKILL_DIR : skill non installé correctement"
   exit 1
 fi
 
@@ -64,7 +64,9 @@ fi
 # Mode : --summary (stats compactes) | --full (rapport markdown complet, défaut)
 #        | --selftest (auto-vérification du détecteur de corruption, cf section dédiée).
 # AUDIT_DETTE_MODE prime sur $1 : un agent qui lance ce bloc n'a pas d'argument positionnel.
-# Code retour 2 : détecteur de corruption inopérant, scan vide ou partiel (ligne [skip-anomalie]).
+# Code retour 2 (ligne [skip-anomalie]) : détecteur de corruption inopérant, racine des skills
+# absente ou illisible, scan vide, partiel ou incomplet, manifest des purgées introuvable ou
+# illisible, miroir perso déclaré introuvable. Le rapport est produit quand même.
 MODE="${AUDIT_DETTE_MODE:-${1:---full}}"
 "$PY" "$SCAN_PY" "$MODE"
 ```
@@ -92,7 +94,7 @@ Si `--full` : le scan génère `<workspace>/.claude/dette-reports/dette-report-Y
 
 Si `--summary` : afficher les lignes de stats (TODO non tracés, drift skills, frontmatter mismatch, content anomalies, fichiers de skills corrompus avec le nombre de `.md` examinés et l'état du manifest des purgées, refs mortes, marqueurs debug).
 
-Une ligne `[skip-anomalie]` sous le résumé (code retour 2) signale un détecteur de corruption qui ne mord plus, un scan vide, partiel (entrée illisible) ou incomplet (moins de `.md` lus que présents) : ne jamais conclure « parc sain », lancer le selftest pour le détail (étape 1 avec `AUDIT_DETTE_MODE=--selftest`).
+Une ligne `[skip-anomalie]` sous le résumé (code retour 2) signale un détecteur de corruption qui ne mord plus, une racine des skills absente ou illisible, un scan vide, partiel (entrée illisible) ou incomplet (moins de `.md` lus que présents) : ne jamais conclure « parc sain », lancer le selftest pour le détail (étape 1 avec `AUDIT_DETTE_MODE=--selftest`). Une anomalie du manifest des purgées (introuvable, illisible, miroir déclaré introuvable) laisse le scan valable mais S1 des skills purgées non vérifié : corriger la variable ou le miroir, puis relancer.
 
 ### Étape 3 — Proposer 3 actions
 
@@ -118,7 +120,7 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 `<workspace>/.claude/dette-reports/dette-report-YYYY-MM-DD.md` :
 
 ```markdown
-# Rapport audit dette — YYYY-MM-DD
+# Rapport audit dette du YYYY-MM-DD
 ## Résumé chiffré
 ## Skills sans pre-check
 ## Drift entre skills (hash compare)
@@ -126,7 +128,7 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 ## Content anomalies
 ## Fichiers de skills corrompus
 ## Refs path:line mortes
-## TODO/FIXME non tracés — top 10 par âge
+## TODO/FIXME non tracés : top 10 par âge
 ## Marqueurs debug oubliés
 ## Recommandation
 ```
@@ -135,13 +137,17 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 
 Un détecteur cassé rend « 0 constat », exactement comme un parc sain. Deux gardes empêchent ce faux vert :
 
-- **À chaque scan** (`--summary`, `--full`) : un canari, copie de SKILL.md plantée dans un dossier temporaire, doit être détecté ; au moins un `.md` doit être lu ; toute entrée illisible est relevée ; le nombre de `.md` lus doit égaler un comptage indépendant de la racine. Sinon : ligne `[skip-anomalie]`, code retour 2 et recommandation « Audit incomplet ».
+- **À chaque scan** (`--summary`, `--full`) : un canari planté dans un dossier temporaire (un fichier par signal S1, S2, S3 et S3b) doit être détecté exactement, chaque fichier attendu avec son signal et aucun autre, ses 7 `.md` lus ; la racine des skills doit exister et être lisible ; au moins un `.md` doit être lu ; toute entrée illisible est relevée ; le nombre de `.md` lus doit égaler un comptage indépendant de la racine ; le manifest des purgées déclaré doit être trouvé et lisible. Sinon : ligne `[skip-anomalie]`, code retour 2 et recommandation « Audit incomplet ».
 - **À la demande**, après toute modification de `scan.py` ou quand le résumé porte une ligne `[skip-anomalie]` : relancer le bloc de l'étape 1 avec `AUDIT_DETTE_MODE=--selftest` en tête de commande (même résolution d'interpréteur). Codes : 0 = vert, 1 = au moins un cas en échec, 2 = ABORT (sentinelle non vue, exception, parc réel absent ou vide).
 
 Le selftest commence par une sentinelle (anomalie plantée non vue = ABORT, aucun verdict fiable), puis rejoue :
-- une matrice de cas : fixtures du harnais du garde de sync et bornes épinglées (name: en ligne 25 signalé et en ligne 26 non, paires de 200 octets signalées et de 199 non, `## Step` qui n'est pas un titre, décalage de step vers le bas, paire répartie dans deux sous-dossiers, exemptions README, GEMINI, CLAUDE et AGENTS, `skill.md` en minuscules, `.MD` hors périmètre, lien symbolique et jonction jamais suivis, manifest des purgées lu depuis un fichier CRLF, fichiers et dossier illisibles) ;
-- le branchement de la vivacité : détecteur neutralisé injecté, canari qui lève, puis `--summary` et `--full` lancés en sous-processus comme par un appelant (code 2 et « Audit incomplet » sur racine vide, sortie sans plantage quel que soit l'encodage de la console) ;
+- une matrice de cas : fixtures du harnais du garde de sync et bornes épinglées (name: en ligne 25 signalé et en ligne 26 non, paires de 200 octets signalées et de 199 non, `## Step` qui n'est pas un titre, décalage de step vers le bas, paire répartie dans deux sous-dossiers, deux signaux sur un même fichier, exemptions README, GEMINI, CLAUDE et AGENTS, `skill.md` en minuscules, `.MD` hors périmètre, lien symbolique et jonction jamais suivis) ;
+- le manifest des purgées : lecture d'un fichier CRLF, déduction depuis le profil et l'environnement, priorités, workspace canonique quel que soit le répertoire courant, anomalies (explicite introuvable, miroir déclaré introuvable, illisible) jusque dans `--summary` et `--full` ;
+- les lectures impossibles : fichiers, dossier et racine verrouillés (scan partiel ou racine illisible, jamais de plantage) ;
+- le branchement de la vivacité : détecteur neutralisé injecté, canari qui lève ou qui mord mal (rien lu, signal manquant, fichier en trop, signal faux), puis `--summary` et `--full` lancés en sous-processus comme par un appelant (code 2 et « Audit incomplet » sur racine vide, recommandation de fix immédiat sur un parc corrompu, « Statut OK » sur un parc sain, sortie sans plantage quel que soit l'encodage de la console) ;
 - le parc réel : scan non vide, couverture égale au comptage indépendant, lu en entier.
+
+Les bancs d'essai (verrou d'illisibilité, lien symbolique, jonction) rendent trois états : posé, indisponible (primitive absente du système : `[skip-attendu]`), en échec (banc cassé : FAIL, jamais un skip).
 
 Là où le garde de sync des skills est installé, son harnais compare en plus les dossiers signalés par Python et bash sur ses propres fixtures.
 
