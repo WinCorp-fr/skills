@@ -1,6 +1,6 @@
 ---
 name: audit-dette
-description: "Audit dette silencieuse — scan SKILL.md (pre-check, skips typés, drift), refs path:line mortes, dette-tracker.jsonl, garde anti-drift des templates SDD (sync-spec-template). Génère rapport actionnable. Use: audit dette, dette report, dette tracker, scan dette."
+description: "Audit dette silencieuse : scan SKILL.md (pre-check, skips typés, drift), corruption interne des dossiers de skills (fichiers écrasés par un voisin), refs path:line mortes, dette-tracker.jsonl, garde anti-drift des templates SDD (sync-spec-template). Génère rapport actionnable. Use: audit dette, dette report, dette tracker, scan dette, corruption skills."
 allowed-tools: Bash, Read, Write
 tier: shared
 shared_since: 2026-06-09
@@ -28,6 +28,8 @@ Le scanner résout son schéma au runtime depuis l'environnement du dev courant.
 | `AUDIT_DETTE_MEMORY_DIRNAME` | dossier des notes de mémoire | `memory` |
 | `AUDIT_DETTE_NOTE_PREFIX` | préfixe des notes scannées pour refs mortes | `feedback_` |
 | `AUDIT_DETTE_SLUG_SUFFIX` | suffixe du slug projet (dossier mémoire) | `-Documents-<workspace>` |
+| `AUDIT_DETTE_SKILLS_ROOT` | racine des skills scannées | `~/.claude/skills` |
+| `AUDIT_DETTE_PURGED_MANIFEST` | manifest des skills purgées (un nom de dossier par ligne) : une copie de leur SKILL.md reste détectée | `<workspace>/wincorp-ratatoskr/.claude/skills-snapshot/.purged.txt` (absent : signalé au rapport) |
 
 ## Procédure — Exécuter dans l'ordre
 
@@ -48,6 +50,8 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 # Mode : --summary (stats compactes) | --full (rapport markdown complet, défaut)
+#        | --selftest (auto-vérification du détecteur de corruption, cf section dédiée)
+# Code retour 2 : détecteur de corruption inopérant ou scan vide (ligne [skip-anomalie]).
 MODE="${1:---full}"
 python3 "$SCAN_PY" "$MODE"
 ```
@@ -73,12 +77,14 @@ Reporter la sortie dans le récap de l'audit : chaque ligne `DRIFT` / `ABSENT` /
 
 Si `--full` : le scan génère `<workspace>/.claude/dette-reports/dette-report-YYYY-MM-DD.md`. Le présenter en lecture brève + invitation à drill-down.
 
-Si `--summary` : afficher les lignes de stats (TODO non tracés, drift skills, frontmatter mismatch, content anomalies, templates corrompus, refs mortes, marqueurs debug).
+Si `--summary` : afficher les lignes de stats (TODO non tracés, drift skills, frontmatter mismatch, content anomalies, fichiers de skills corrompus avec le nombre de `.md` examinés, refs mortes, marqueurs debug).
+
+Une ligne `[skip-anomalie]` sous le résumé (code retour 2) signale un détecteur de corruption qui ne mord plus ou un scan qui n'a rien lu : ne jamais conclure « parc sain », lancer `--selftest` pour le détail.
 
 ### Étape 3 — Proposer 3 actions
 
 1. **Sprint dette ciblé** : si > 30 entrées non tracées OU dette > 90 jours → chantier dédié de cleanup.
-2. **Fix immédiat** : si dette critique (drift skills, ref path:line morte sur règle active) → fix dans la session courante.
+2. **Fix immédiat** : si dette critique (drift skills, fichier de skill corrompu, détecteur inopérant, ref path:line morte sur règle active) → fix dans la session courante.
 3. **Tracer + ignorer** : si dette acceptable → ajouter une ref datée au TODO existant pour le tracer.
 
 Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout de ref date sur un TODO).
@@ -87,7 +93,8 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 
 | Cible | Détection |
 |---|---|
-| `~/.claude/skills/*/SKILL.md` | Commandes externes sans pre-check, redirections silencieuses, skips non typés ; drift hash cross-skills ; frontmatter mismatch ; contenu non-markdown ; templates corrompus |
+| `~/.claude/skills/*/SKILL.md` | Commandes externes sans pre-check, redirections silencieuses, skips non typés ; drift hash cross-skills ; frontmatter mismatch ; contenu non-markdown |
+| tous les `.md` des dossiers de `~/.claude/skills` | Corruption interne (un fichier écrasé par le contenu d'un voisin lors d'une sync) : S1 copie d'un SKILL.md, S2 step décalé, S3 copie du SKILL.md du dossier, S3b paire de frères identiques (200 octets et plus). Mêmes signaux que le garde de sync des skills, `.md` seulement |
 | `<workspace>/.claude/rules/*.md` + notes de mémoire | Refs `path:line` ou wikilinks pointant vers des fichiers absents |
 | `<workspace>/.claude/dette-tracker.jsonl` | TODO/FIXME/HACK/XXX non tracés |
 | code applicatif du workspace (`.ts/.js/.py`) | Marqueurs debug oubliés (`console.log`, `debugger`, `pdb.set_trace`), hors chemins CLI/scripts/workers/tests |
@@ -104,12 +111,25 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 ## Drift entre skills (hash compare)
 ## Frontmatter mismatch
 ## Content anomalies
-## Templates corrompus
+## Fichiers de skills corrompus
 ## Refs path:line mortes
 ## TODO/FIXME non tracés — top 10 par âge
 ## Marqueurs debug oubliés
 ## Recommandation
 ```
+
+## Auto-vérification du détecteur de corruption (`--selftest`)
+
+Un détecteur cassé rend « 0 constat », exactement comme un parc sain. Deux gardes empêchent ce faux vert :
+
+- **À chaque scan** (`--summary`, `--full`) : un canari, copie de SKILL.md plantée dans un dossier temporaire, doit être détecté, et au moins un `.md` doit être lu sous la racine des skills. Sinon : ligne `[skip-anomalie]` et code retour 2.
+- **À la demande**, après toute modification de `scan.py` ou quand le résumé porte une ligne `[skip-anomalie]` :
+
+```bash
+python3 "$SCAN_PY" --selftest   # 0 = vert, 1 = au moins un cas en échec, 2 = ABORT (détecteur muet ou sans lecture)
+```
+
+Le selftest commence par une sentinelle (anomalie plantée non vue = ABORT, aucun verdict fiable), rejoue ensuite les cas du harnais du garde de sync (chaque signal, exemptions, élagage `.git*` et `__pycache__`, fins de ligne CRLF, fenêtre de 25 lignes, seuil de 200 octets, manifest des purgées), puis juge le parc réel : le scan ne doit pas être vide, et le nombre de `.md` lus doit égaler un comptage indépendant. Là où le garde de sync des skills est installé, son harnais vérifie en plus que Python et bash signalent les mêmes dossiers.
 
 ## Règles
 
