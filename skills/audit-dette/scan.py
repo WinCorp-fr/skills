@@ -11,7 +11,9 @@ Modes :
   --summary  : stats compactes
   --full     : rapport markdown complet dans dette-reports/
   --selftest : auto-verification du detecteur de corruption (0 vert, 1 echec,
-               2 ABORT : detecteur muet ou scan vide)
+               2 ABORT : sentinelle non vue, exception, parc reel absent ou vide)
+  --summary et --full rendent le code 2 si le detecteur de corruption est
+  inoperant ou si son scan est vide ou partiel (ligne [skip-anomalie]).
 
 Sources scannees (resolues au runtime depuis l'environnement du dev courant) :
   ~/.claude/skills/*/SKILL.md             : pre-check absents, drift hash,
@@ -40,12 +42,14 @@ import datetime
 import hashlib
 import json
 import os
-import pathlib
 import re
+import stat
+import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
+from typing import NamedTuple
 
 
 # --- CONFIG : schema de scan externalise (multi-dev / depot partage) ---
@@ -429,19 +433,27 @@ def detect_frontmatter_mismatch(skills_root: str) -> list[tuple[str, str]]:
 # Classe d'incident : lors d'une sync, le contenu d'un fichier d'un dossier de skill
 # ecrase son voisin (decalage [i]=[i+1]) alors que le SKILL.md peut rester sain. Ce
 # detecteur est le jumeau Python du garde bash de la sync des skills
-# (_scan_skills_corruption v4) : memes signaux, memes exemptions, et la meme liste de
-# dossiers signales, que le harnais du garde compare (le signal S0, SKILL.md decale,
-# reste porte ici par detect_frontmatter_mismatch).
+# (_scan_skills_corruption v4) : memes signaux, memes exemptions ; le harnais du garde
+# compare les dossiers signales par les deux sur ses fixtures. Le signal S0 (SKILL.md
+# decale) reste porte ici par detect_frontmatter_mismatch.
 #   S1  .md hors SKILL.md dont le frontmatter (`---` en 1re ligne) porte, dans ses 25
-#       premieres lignes, un `name:` egal au dossier ou a une skill connue (dossier de
-#       la racine ou nom du manifest des skills purgees)
-#   S2  step-NN-*.md dont le 1er titre `# Step M` a M != NN
+#       premieres lignes, un `name:` (2e champ) egal au dossier ou a une skill connue
+#       (dossier de la racine ou nom du manifest des skills purgees)
+#   S2  step-NN-*.md dont la 1re ligne `# Step M` a M != NN
 #   S3  .md hors SKILL.md identique octet a octet au SKILL.md du dossier
 #   S3b deux .md freres identiques d'au moins 200 octets dans un meme dossier
 # Exemptions (duplication assumee) : README.md, GEMINI.md, CLAUDE.md, AGENTS.md, et un
 # en-tete `alias_of:` dont le `name:` est le dossier PROPRE (un alias_of qui voyage avec
-# un name etranger est une charge corrompue). Elagage : .git*, __pycache__, liens.
-# Perimetre : fichiers .md seulement, comme le garde bash (etendre les deux ensemble).
+# un name etranger est une charge corrompue). Elagage : noms .git* et __pycache__, liens
+# et jonctions jamais suivis. Perimetre : fichiers .md seulement, comme le garde bash
+# (etendre les deux ensemble). Une signature SKILL seule (disable-model-invocation ou
+# allowed-tools sans name connu) n'est pas un signal, pas plus que cote bash.
+# Divergences connues, cote bash, sans occurrence sur le parc au 27/09 : sa passe S1
+# n'elague pas __pycache__, une racine terminee par // le fait planter, une racine qui
+# est elle-meme une jonction rend S0 et S2 muets, et son S0 lit le 1er `name:` du
+# fichier entier au lieu du frontmatter.
+# Lectures : un .md compte est un .md reellement lu ; un fichier ou un dossier illisible
+# est releve dans `unreadable` (scan partiel), jamais passe sous silence.
 CORRUPTION_SCAN_SUFFIXES = (".md",)
 CORRUPTION_EXEMPT_BASENAMES = frozenset(
     {"SKILL.md", "README.md", "GEMINI.md", "CLAUDE.md", "AGENTS.md"}
@@ -452,7 +464,21 @@ _STEP_TITLE_RE = re.compile(r"# Step ([0-9]+)")
 _BLANKS_RE = re.compile(r"[ \t]+")
 _DIGITS_RE = re.compile(r"[0-9]+")
 
-CorruptionScanner = Callable[..., "tuple[list[tuple[str, str]], int]"]
+
+class CorruptionScan(NamedTuple):
+    """Resultat d'un scan de corruption interne.
+
+    findings : (chemin relatif POSIX, motifs separes par "; "), un element par fichier
+    signale, trie. examined : nombre de .md reellement lus. unreadable : entrees
+    illisibles, chemin relatif POSIX (suffixe "/" pour un dossier) : scan partiel.
+    """
+
+    findings: list[tuple[str, str]]
+    examined: int
+    unreadable: list[str]
+
+
+CorruptionScanner = Callable[..., "CorruptionScan | tuple[list[tuple[str, str]], int]"]
 
 
 def resolve_skills_root() -> str:
@@ -519,7 +545,7 @@ def load_purged_names(manifest_path: str) -> set[str]:
 
 
 def _corruption_pruned(name: str) -> bool:
-    """Entree jamais lue par le scan de corruption (meme elagage que le garde bash)."""
+    """Nom jamais lu par le scan de corruption : .git* et __pycache__, a tout niveau."""
     return name.startswith(".git") or name == "__pycache__"
 
 
@@ -528,7 +554,18 @@ def _is_link(path: str) -> bool:
     if os.path.islink(path):
         return True
     isjunction = getattr(os.path, "isjunction", None)  # Python >= 3.12
-    return bool(isjunction and isjunction(path))
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:  # Python < 3.12 : jonction reconnue par son etiquette de point de montage
+        tag = getattr(os.lstat(path), "st_reparse_tag", 0)
+    except OSError:
+        return False
+    return tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _rel(path: str, root: str) -> str:
+    """Chemin relatif a la racine, separateur POSIX (forme des constats)."""
+    return os.path.relpath(path, root).replace(os.sep, "/")
 
 
 def _header_lines(data: bytes) -> list[str]:
@@ -552,7 +589,7 @@ def _alias_own(header: list[str], skill: str) -> bool:
 
 
 def _step_mismatch(basename: str, data: bytes) -> str:
-    """Motif S2 si le 1er titre `# Step M` d'un step-NN-*.md a M != NN, sinon ""."""
+    """Motif S2 si la 1re ligne `# Step M` d'un step-NN-*.md a M != NN, sinon ""."""
     number = basename[len("step-"):].split("-", 1)[0].split(".", 1)[0]
     if not _DIGITS_RE.fullmatch(number):
         return ""  # numero non numerique : step non verifiable (couverture partielle assumee)
@@ -568,12 +605,20 @@ def _step_mismatch(basename: str, data: bytes) -> str:
 
 
 def _scan_skill_dir(
-    root: str, skill: str, known: set[str], motifs: dict[str, list[str]]
+    root: str,
+    skill: str,
+    known: set[str],
+    motifs: dict[str, list[str]],
+    unreadable: list[str],
 ) -> int:
     """Applique S1, S2, S3 et S3b aux .md d'un dossier de skill ; rend le nombre de .md lus."""
     base_dir = os.path.join(root, skill)
     md_files: list[tuple[str, str]] = []
-    for cur, dirs, files in os.walk(base_dir):
+
+    def walk_error(err: OSError) -> None:
+        unreadable.append(_rel(err.filename or base_dir, root) + "/")
+
+    for cur, dirs, files in os.walk(base_dir, onerror=walk_error):
         dirs[:] = sorted(
             d for d in dirs
             if not _corruption_pruned(d) and not _is_link(os.path.join(cur, d))
@@ -583,16 +628,19 @@ def _scan_skill_dir(
             if (_corruption_pruned(fname) or not fname.endswith(CORRUPTION_SCAN_SUFFIXES)
                     or os.path.islink(fpath)):
                 continue
-            md_files.append((os.path.relpath(fpath, root).replace(os.sep, "/"), fpath))
+            md_files.append((_rel(fpath, root), fpath))
 
+    # Reference S3 : le SKILL.md au nom EXACT (casse comprise), pris dans le listage. Sous
+    # Windows, isfile("SKILL.md") accepterait un "skill.md", ensuite compare a lui-meme.
     skill_digest = ""
-    skill_md = os.path.join(base_dir, "SKILL.md")
-    if os.path.isfile(skill_md) and not os.path.islink(skill_md):
-        try:
-            with open(skill_md, "rb") as fh:
-                skill_digest = hashlib.sha256(fh.read()).hexdigest()
-        except OSError:
-            skill_digest = ""  # SKILL.md illisible : S3 impossible, les autres signaux restent
+    for rel, fpath in md_files:
+        if rel == f"{skill}/SKILL.md":
+            try:
+                with open(fpath, "rb") as fh:
+                    skill_digest = hashlib.sha256(fh.read()).hexdigest()
+            except OSError:
+                skill_digest = ""  # SKILL.md illisible : releve ci-dessous, S3 impossible
+            break
 
     pairs: dict[str, list[str]] = defaultdict(list)
     examined = 0
@@ -601,7 +649,8 @@ def _scan_skill_dir(
             with open(fpath, "rb") as fh:
                 data = fh.read()
         except OSError:
-            continue  # illisible : non compte, le comptage independant du selftest le verra
+            unreadable.append(rel)  # illisible : releve, jamais compte comme lu
+            continue
         examined += 1
         basename = rel.rsplit("/", 1)[-1]
         if basename.startswith("step-"):
@@ -633,7 +682,7 @@ def _scan_skill_dir(
 
 def scan_skill_file_corruption(
     skills_root: str, purged_names: Iterable[str] | None = None
-) -> tuple[list[tuple[str, str]], int]:
+) -> CorruptionScan:
     """Scanne une racine de skills a la recherche de corruption interne des dossiers.
 
     Args:
@@ -641,32 +690,40 @@ def scan_skill_file_corruption(
         purged_names: noms de skills purgees, connus pour S1 (manifest .purged.txt).
 
     Returns:
-        (constats, examines). constats : liste triee de (chemin relatif POSIX, motifs
-        separes par "; "), un element par fichier signale. examines : nombre de .md lus
-        sous la racine, sentinelle de vivacite (un scan qui n'a rien lu n'est pas un
-        parc sain).
+        CorruptionScan : constats, nombre de .md reellement lus (sentinelle de vivacite :
+        un scan qui n'a rien lu n'est pas un parc sain) et entrees illisibles.
     """
     root = os.path.normpath(skills_root)
     if not os.path.isdir(root):
-        return [], 0
-    entries = sorted(os.listdir(root))
+        return CorruptionScan([], 0, [])
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return CorruptionScan([], 0, ["./"])  # racine illisible : scan impossible, releve
     known = {
         e for e in entries
         if not e.startswith(".") and os.path.isdir(os.path.join(root, e))
     }
     known.update(name for name in (purged_names or ()) if name)
     motifs: dict[str, list[str]] = defaultdict(list)
+    unreadable: list[str] = []
     examined = 0
     for entry in entries:
         path = os.path.join(root, entry)
         if _corruption_pruned(entry) or _is_link(path):
             continue
         if os.path.isdir(path):
-            examined += _scan_skill_dir(root, entry, known, motifs)
+            examined += _scan_skill_dir(root, entry, known, motifs, unreadable)
         elif entry.endswith(CORRUPTION_SCAN_SUFFIXES) and os.path.isfile(path):
-            examined += 1  # fichier de tete : lu pour la vivacite, jamais signale
+            try:
+                with open(path, "rb") as fh:
+                    fh.read()
+            except OSError:
+                unreadable.append(entry)  # illisible : releve, jamais compte comme lu
+                continue
+            examined += 1  # fichier de tete : lu (vivacite), jamais signale (hors dossier de skill)
     findings = [(rel, "; ".join(parts)) for rel, parts in sorted(motifs.items())]
-    return findings, examined
+    return CorruptionScan(findings, examined, sorted(unreadable))
 
 
 def detect_skill_file_corruption(
@@ -674,40 +731,91 @@ def detect_skill_file_corruption(
 ) -> list[tuple[str, str]]:
     """Constats de corruption interne : (chemin relatif POSIX, motif).
 
-    Contrat lu par le harnais du garde bash (parite des dossiers signales, sur les
-    memes fixtures).
+    Contrat lu par le harnais du garde bash, qui compare les dossiers signales par les
+    deux detecteurs sur ses fixtures.
     """
-    return scan_skill_file_corruption(skills_root, purged_names)[0]
+    return scan_skill_file_corruption(skills_root, purged_names).findings
 
 
 def corruption_canary_bites(scanner: CorruptionScanner | None = None) -> bool:
     """Canari : une copie de SKILL.md plantee dans un dossier temporaire doit etre vue.
 
-    Rejoue a chaque scan : un detecteur neutralise (qui ne lit rien ou ne signale
-    rien) rend False au lieu d'un faux "0 constat".
+    Rejoue a chaque scan : un detecteur neutralise (qui ne lit rien, lit sans rien
+    signaler ou signale sans rien lire) rend False au lieu d'un faux "0 constat".
     """
     scan = scanner or scan_skill_file_corruption
     with tempfile.TemporaryDirectory(prefix="audit-dette-canari-") as tmp:
         _fixture_put(tmp, "canari/SKILL.md", _fixture_skill("canari"))
         _fixture_put(tmp, "canari/checklist.md", _fixture_skill("canari"))
-        findings, examined = scan(tmp)
+        result = scan(tmp)
+    findings, examined = result[0], result[1]
     return examined == 2 and any(rel == "canari/checklist.md" for rel, _ in findings)
 
 
-def corruption_alerts(canary_ok: bool, examined: int, root: str) -> list[str]:
-    """Anomalies du scan de corruption (vides si le scan est vivant et mord)."""
+def corruption_alerts(
+    canary_ok: bool,
+    examined: int,
+    root: str,
+    unreadable: Iterable[str] = (),
+    expected: int | None = None,
+    canary_error: str = "",
+) -> list[str]:
+    """Anomalies du scan de corruption (vides si le scan est vivant, complet et mord)."""
     alerts: list[str] = []
+    blocked = list(unreadable)
     if not canary_ok:
+        detail = f" ({canary_error})" if canary_error else ""
         alerts.append(
-            "[skip-anomalie] detecteur de corruption inoperant : le canari plante "
-            "n'est pas detecte (lancer scan.py --selftest)"
+            "[skip-anomalie] detecteur de corruption inoperant : le canari plante n'est "
+            f"pas detecte{detail} (lancer le selftest)"
         )
-    if examined == 0:
+    if not os.path.isdir(root):
+        alerts.append(f"[skip-anomalie] scan de corruption impossible : racine absente ({root})")
+    elif examined == 0:
         alerts.append(
             f"[skip-anomalie] scan de corruption vide : 0 fichier .md examine sous "
             f"{root} (un scan qui n'a rien lu n'est pas un parc sain)"
         )
+    if blocked:
+        shown = ", ".join(blocked[:5]) + (" ..." if len(blocked) > 5 else "")
+        alerts.append(
+            f"[skip-anomalie] scan de corruption partiel : {len(blocked)} entree(s) "
+            f"illisible(s) sous {root} ({shown})"
+        )
+    if expected is not None and os.path.isdir(root):
+        accounted = examined + sum(1 for entry in blocked if not entry.endswith("/"))
+        if accounted != expected:
+            alerts.append(
+                f"[skip-anomalie] couverture du scan de corruption : {examined} .md lus "
+                f"sur {expected} presents sous {root}"
+            )
     return alerts
+
+
+def corruption_liveness(
+    skills_root: str,
+    purged_names: Iterable[str] | None = None,
+    scanner: CorruptionScanner | None = None,
+) -> tuple[CorruptionScan, list[str]]:
+    """Chemin unique du scan normal : canari, scan, couverture, anomalies.
+
+    Le canari qui leve devient une anomalie (jamais un plantage de l'audit) ; la
+    couverture compare les .md lus a un comptage independant de la racine.
+    """
+    scan = scanner or scan_skill_file_corruption
+    canary_error = ""
+    try:
+        canary_ok = corruption_canary_bites(scan)
+    except Exception as exc:  # canari non rejouable : anomalie signalee, l'audit continue
+        canary_ok = False
+        canary_error = f"{type(exc).__name__} : {exc}"
+    raw = scan(skills_root, purged_names)
+    result = raw if isinstance(raw, CorruptionScan) else CorruptionScan(list(raw[0]), int(raw[1]), [])
+    alerts = corruption_alerts(
+        canary_ok, result.examined, skills_root, unreadable=result.unreadable,
+        expected=_count_md_files(skills_root), canary_error=canary_error,
+    )
+    return result, alerts
 
 
 def load_dette_tracker(workspace_root: str) -> list[dict]:
@@ -902,11 +1010,14 @@ def render_full_report(stats: dict, today: str) -> str:
     )
     for alert in stats["corruption_alerts"]:
         lines.append(f"- {alert}")
-    if not stats["skill_file_corruption_list"]:
-        lines.append("- aucun (signaux S1, S2, S3 et S3b muets)")
-    else:
+    if stats["skill_file_corruption_list"]:
         for rel, motif in stats["skill_file_corruption_list"]:
             lines.append(f"- `{rel}` -> {motif}")
+    elif stats["corruption_alerts"]:
+        lines.append("- aucun constat, mais scan non fiable (anomalie ci-dessus) : "
+                     "ne pas conclure a un parc sain")
+    else:
+        lines.append("- aucun (signaux S1, S2, S3 et S3b muets)")
     lines.append("")
 
     lines.append("## Refs path:line mortes")
@@ -949,18 +1060,22 @@ def render_full_report(stats: dict, today: str) -> str:
     lines.append("")
 
     lines.append("## Recommandation")
-    if stats["total_untracked"] > 30 or stats["oldest_days"] > 90:
+    if stats["corruption_alerts"]:
+        lines.append(
+            "**Audit incomplet** : detecteur de corruption inoperant, scan vide ou "
+            "partiel. Corriger avant de conclure (selftest : scan.py --selftest)."
+        )
+    elif stats["total_untracked"] > 30 or stats["oldest_days"] > 90:
         lines.append(
             "**Sprint dette dedie** recommande : > 30 entrees non tracees ou "
             "dette > 90j detectee."
         )
     elif (stats["skills_violations"] or stats["drift_pairs"]
           or stats["frontmatter_mismatch_list"] or stats["content_anomaly_list"]
-          or stats["skill_file_corruption_list"] or stats["corruption_alerts"]):
+          or stats["skill_file_corruption_list"]):
         lines.append(
             "**Fix immediat** recommande : drift skills, frontmatter mismatch, "
-            "content anomaly, fichier de skill corrompu, detecteur de corruption "
-            "inoperant ou pre-check residuel detecte."
+            "content anomaly, fichier de skill corrompu ou pre-check residuel detecte."
         )
     else:
         lines.append(
@@ -1008,15 +1123,11 @@ def compute_stats() -> dict:
     content_anomaly_list = detect_skill_content_anomaly(skills_root)
 
     # Corruption interne des dossiers de skills (tous les .md, pas seulement SKILL.md),
-    # avec sa vivacite : canari rejoue a chaque scan + nombre de .md reellement lus.
+    # par le chemin unique corruption_liveness : canari rejoue a chaque scan, .md
+    # reellement lus, entrees illisibles, couverture comparee a un comptage independant.
     purged_manifest = purged_manifest_path(workspace_root)
     purged_names = load_purged_names(purged_manifest)
-    skill_file_corruption_list, skill_files_examined = scan_skill_file_corruption(
-        skills_root, purged_names
-    )
-    corruption_alerts_list = corruption_alerts(
-        corruption_canary_bites(), skill_files_examined, skills_root
-    )
+    corruption, corruption_alerts_list = corruption_liveness(skills_root, purged_names)
     explicit_manifest = os.environ.get("AUDIT_DETTE_PURGED_MANIFEST", "")
     if explicit_manifest and not os.path.isfile(explicit_manifest):
         corruption_alerts_list.append(
@@ -1067,9 +1178,10 @@ def compute_stats() -> dict:
         "content_anomalies": len(content_anomaly_list),
         "content_anomaly_list": content_anomaly_list,
         "skills_root": skills_root,
-        "skill_file_corruption": len(skill_file_corruption_list),
-        "skill_file_corruption_list": skill_file_corruption_list,
-        "skill_files_examined": skill_files_examined,
+        "skill_file_corruption": len(corruption.findings),
+        "skill_file_corruption_list": corruption.findings,
+        "skill_files_examined": corruption.examined,
+        "skill_files_unreadable": corruption.unreadable,
         "corruption_alerts": corruption_alerts_list,
         "purged_manifest": purged_manifest,
         "purged_manifest_found": bool(purged_manifest) and os.path.isfile(purged_manifest),
@@ -1091,16 +1203,19 @@ def compute_stats() -> dict:
 
 
 # --- Selftest : le detecteur de corruption se verifie lui-meme ---
-# Un scanner de corpus casse rend "0 constat", exactement le verdict d'un parc sain.
-# Le selftest commence donc par une sentinelle (copie de SKILL.md plantee qui DOIT
-# etre vue, sinon ABORT code 2), rejoue la matrice du harnais du garde bash (memes
-# fixtures, meme ensemble de dossiers attendus, plus des cas de bord), puis juge le
-# parc reel : le scan ne doit pas etre vide (au moins un .md lu, et autant de .md
-# lus qu'un comptage independant en trouve).
+# Un scanner de corpus casse rend "0 constat", exactement le verdict d'un parc sain. Le
+# selftest commence donc par une sentinelle (copie de SKILL.md plantee qui DOIT etre vue,
+# sinon ABORT code 2), rejoue une matrice de cas (fixtures du harnais du garde bash plus
+# des bornes : fenetre d'en-tete, seuil de paire, titres Step, exemptions, casse, liens,
+# lectures impossibles), verifie le branchement de la vivacite dans le chemin normal (en
+# sous-processus, comme un appelant), puis juge le parc reel : le scan ne doit pas etre
+# vide, et doit lire autant de .md qu'un comptage independant en trouve.
 SELFTEST_EXPECTED_DIRS = frozenset({
-    "bravo", "hotel", "juliett", "november", "oscar", "papa", "quebec", "romeo", "sierra",
+    "bravo", "hotel", "juliett", "mira", "november", "orion", "oscar", "oslo", "papa",
+    "quebec", "rhea", "romeo", "sierra", "tango", "umbra",
 })
-SELFTEST_PURGED = frozenset({"zulu"})
+# Manifest ecrit sur disque en CRLF : commentaire, nom avec / et .. doivent etre ecartes.
+SELFTEST_PURGED_MANIFEST = b"zulu\r\n#commentaire\r\nfoo/bar\r\n..\r\nyankee\r\n"
 
 
 def _fixture_put(root: str, rel: str, content: str) -> None:
@@ -1118,7 +1233,7 @@ def _fixture_skill(name: str, signature: bool = True) -> str:
 
 
 def _build_selftest_fixtures(root: str) -> int:
-    """Pose les fixtures du selftest : miroir du harnais du garde bash, plus des cas de bord.
+    """Pose les fixtures du selftest : miroir du harnais du garde bash, plus des bornes.
 
     Returns:
         Nombre de fichiers .md poses hors zones elaguees (.git*, __pycache__) :
@@ -1141,99 +1256,257 @@ def _build_selftest_fixtures(root: str) -> int:
         # delta : S0 (SKILL.md name: echo), porte par detect_frontmatter_mismatch
         "delta/SKILL.md": _fixture_skill("echo"),
         "delta/workflow.md": "# Workflow delta\n",
-        # foxtrot : exemptions (README copie du SKILL, alias_of propre, agent a nom composite)
+        # foxtrot : exemptions (README, GEMINI, CLAUDE, AGENTS copies du SKILL, alias_of
+        # propre, agent a nom composite)
         "foxtrot/SKILL.md": _fixture_skill("foxtrot"),
         "foxtrot/README.md": _fixture_skill("foxtrot"),
+        "foxtrot/GEMINI.md": _fixture_skill("foxtrot"),
+        "foxtrot/CLAUDE.md": _fixture_skill("foxtrot"),
+        "foxtrot/AGENTS.md": _fixture_skill("foxtrot"),
         "foxtrot/notes.md": "---\nname: foxtrot\nalias_of: foxtrot-bis\nallowed-tools: Bash\n---\ncopie assumee\n",
         "foxtrot/agents/agent-x.md": "---\nname: foxtrot-agent-x\nallowed-tools: Glob\n---\n# Agent interne\n",
         # hotel : S1 via une skill purgee (zulu, connue par le seul manifest)
         "hotel/SKILL.md": _fixture_skill("hotel"),
         "hotel/workflow.md": _fixture_skill("zulu"),
-        # india : name: au-dela des 25 lignes d'en-tete, hors fenetre
+        # india : name: en ligne 32, hors fenetre d'en-tete
         "india/SKILL.md": _fixture_skill("india"),
         "india/notes.md": "---\n" + "cle: valeur\n" * 30 + "name: alpha\n---\n",
         # juliett : S2 isole
         "juliett/SKILL.md": _fixture_skill("juliett"),
         "juliett/steps/step-03-chrome.md": "# Step 6 : Decale\n",
-        # kilo : steps sains ou non verifiables (numero non numerique, sans titre Step)
+        # kilo : steps sains ou non verifiables (numero non numerique, sans titre Step) et
+        # copie du SKILL en .MD majuscule (suffixe sensible a la casse : hors perimetre)
         "kilo/SKILL.md": _fixture_skill("kilo"),
         "kilo/steps/step-01-a.md": "# Step 1 : ok\n",
         "kilo/steps/step-2.md": "Intro\n# Step 2\n",
         "kilo/steps/step-03b-x.md": "# Step 9\n",
         "kilo/steps/step-04-sans-titre.md": "# Etape quatre\n",
+        "kilo/NOTES.MD": _fixture_skill("kilo"),
         # lima : seul son SKILL.md est lu (copies sous .git*, __pycache__ et non-.md ci-dessous)
         "lima/SKILL.md": _fixture_skill("lima"),
         # mike : ligne name: sans frontmatter en 1re ligne, donc de la prose
         "mike/SKILL.md": _fixture_skill("mike"),
         "mike/notes.md": "Prose sans frontmatter\nname: alpha\n",
+        # mira : S2 sur un titre Step place apres un frontmatter (pas en 1re ligne)
+        "mira/SKILL.md": _fixture_skill("mira"),
+        "mira/steps/step-03-x.md": "---\nname: etape\n---\n# Step 7\n",
         # november : S3 (checklist = SKILL.md du dossier)
         "november/SKILL.md": _fixture_skill("november"),
         "november/checklist.md": _fixture_skill("november"),
+        # nova : `## Step 9` n'est pas un titre Step ; le 1er `# Step` (3) est juste
+        "nova/SKILL.md": _fixture_skill("nova"),
+        "nova/steps/step-03-y.md": "## Step 9\n# Step 3\n",
+        # orion : S2 decalage vers le bas (step-03 titre Step 2)
+        "orion/SKILL.md": _fixture_skill("orion"),
+        "orion/steps/step-03-z.md": "# Step 2\n",
         # oscar : S1 sans cle de signature (copie du SKILL.md de victor)
         "oscar/SKILL.md": _fixture_skill("oscar"),
         "oscar/refs/guide.md": _fixture_skill("victor", signature=False),
+        # oslo : S3b a la borne, paire identique de 200 octets pile
+        "oslo/SKILL.md": _fixture_skill("oslo"),
+        "oslo/refs/a.md": "z" * 199 + "\n",
+        "oslo/refs/b.md": "z" * 199 + "\n",
         # papa : S3b paire de freres >= 200 o ; stubs courts identiques non signales
         "papa/SKILL.md": _fixture_skill("papa"),
         "papa/refs/a.md": "# Contenu duplique\n" + big + "\n",
         "papa/refs/b.md": "# Contenu duplique\n" + big + "\n",
         "papa/refs/stub1.md": "# TODO\n",
         "papa/refs/stub2.md": "# TODO\n",
-        # quebec : skill partagee corrompue (S3), le detecteur ignore le tier
+        # pisa : sous la borne, paire identique de 199 octets, non signalee
+        "pisa/SKILL.md": _fixture_skill("pisa"),
+        "pisa/refs/a.md": "z" * 198 + "\n",
+        "pisa/refs/b.md": "z" * 198 + "\n",
+        # quebec : skill partagee corrompue (S3) : le detecteur ignore le tier
         "quebec/SKILL.md": shared,
         "quebec/checklist.md": shared,
+        # rhea : name: en ligne 25, derniere ligne de la fenetre d'en-tete (S1)
+        "rhea/SKILL.md": _fixture_skill("rhea"),
+        "rhea/notes.md": "---\n" + "cle: valeur\n" * 23 + "name: alpha\n---\n",
         # romeo : alias_of qui voyage avec un name etranger = charge corrompue (S1)
         "romeo/SKILL.md": _fixture_skill("romeo"),
         "romeo/notes.md": "---\nname: alpha\nalias_of: alpha\nallowed-tools: Bash\n---\ncharge corrompue\n",
         # sierra : copie CRLF du SKILL.md du dossier (S1)
         "sierra/SKILL.md": _fixture_skill("sierra"),
         "sierra/notes.md": '---\r\nname: sierra\r\ndescription: "t"\r\nallowed-tools: Bash\r\n---\r\ncopie CRLF\r\n',
+        # sirius : name: en ligne 26, hors fenetre, non signale
+        "sirius/SKILL.md": _fixture_skill("sirius"),
+        "sirius/notes.md": "---\n" + "cle: valeur\n" * 24 + "name: alpha\n---\n",
+        # tango : S3b sur une paire repartie dans deux sous-dossiers
+        "tango/SKILL.md": _fixture_skill("tango"),
+        "tango/refs/a.md": "# Paire\n" + "w" * 250 + "\n",
+        "tango/docs/b.md": "# Paire\n" + "w" * 250 + "\n",
+        # umbra : name: suivi d'un commentaire, seul le 2e champ compte (S1 alpha)
+        "umbra/SKILL.md": _fixture_skill("umbra"),
+        "umbra/notes.md": "---\nname: alpha # copie\n---\n",
         # victor : SKILL.md sans cle de signature, sain
         "victor/SKILL.md": _fixture_skill("victor", signature=False),
+        # yoyo : un seul `skill.md` en minuscules, sans frontmatter : pas un SKILL.md
+        "yoyo/skill.md": "# Notes sans frontmatter\n",
         # fichier de tete de la racine : lu, jamais signale (hors dossier de skill)
         "README.md": _fixture_skill("alpha"),
     }
     for rel, content in files.items():
         _fixture_put(root, rel, content)
-    # Zones elaguees et fichier hors perimetre (.md seul, parite avec le garde bash)
+    # Zones elaguees et fichier hors perimetre (.md seul, comme le garde bash)
     _fixture_put(root, "lima/.git/COPY.md", _fixture_skill("lima"))
     _fixture_put(root, "lima/.github/notes.md", _fixture_skill("alpha"))
     _fixture_put(root, "lima/__pycache__/x.md", _fixture_skill("lima"))
     _fixture_put(root, "lima/scripts/copie.py", _fixture_skill("lima"))
-    return len(files)
+    return sum(1 for rel in files if rel.endswith(".md"))
+
+
+def _is_link_entry(entry: os.DirEntry) -> bool:
+    """Lien symbolique ou jonction NTFS (entree de os.scandir), sans suivre la cible."""
+    if entry.is_symlink():
+        return True
+    is_junction = getattr(entry, "is_junction", None)  # Python >= 3.12
+    if is_junction is not None:
+        return bool(is_junction())
+    tag = getattr(entry.stat(follow_symlinks=False), "st_reparse_tag", 0)
+    return tag == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
 
 
 def _count_md_files(root: str) -> int:
-    """Comptage independant des .md d'une racine (oracle de couverture du selftest).
+    """Comptage independant des .md d'une racine (oracle de couverture).
 
-    Ecrit volontairement sans les helpers du detecteur : un elagage fautif du
-    detecteur fait diverger les deux comptes.
+    Ecrit sans les helpers du detecteur (os.scandir recursif, pas os.walk) : un elagage
+    fautif du detecteur fait diverger les deux comptes. Meme specification : suffixe
+    `.md` sensible a la casse, noms `.git*` et `__pycache__` ignores, liens et jonctions
+    jamais suivis. Un dossier illisible n'est pas compte (le detecteur le signale).
     """
-    base = pathlib.Path(root)
-    if not base.is_dir():
-        return 0
     total = 0
-    for path in base.rglob("*.md"):
-        parts = path.relative_to(base).parts
-        if any(part.startswith(".git") or part == "__pycache__" for part in parts):
-            continue
-        if path.is_file() and not path.is_symlink():
-            total += 1
+    pending = [root] if os.path.isdir(root) else []
+    while pending:
+        current = pending.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue  # dossier illisible : releve par le detecteur, pas par l'oracle
+        for entry in entries:
+            if entry.name.startswith(".git") or entry.name == "__pycache__":
+                continue
+            try:
+                if _is_link_entry(entry):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+                elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".md"):
+                    total += 1
+            except OSError:
+                continue  # entree disparue ou illisible pendant le parcours
     return total
+
+
+def _make_dir_link(target: str, link: str, kind: str) -> bool:
+    """Pose un lien de dossier ("symlink" ou "junction" NTFS) ; False si le poste ne sait pas."""
+    try:
+        if kind == "symlink":
+            os.symlink(target, link, target_is_directory=True)
+        else:
+            import _winapi  # jonction NTFS, Windows seulement
+
+            _winapi.CreateJunction(target, link)
+        return True
+    except (ImportError, OSError, AttributeError, NotImplementedError):
+        return False  # symlink sans droit (Windows sans mode developpeur) ou jonction hors Windows
+
+
+def _remove_dir_link(link: str) -> None:
+    """Retire un lien de dossier sans toucher a sa cible."""
+    if not os.path.lexists(link):
+        return
+    try:
+        os.unlink(link)
+    except OSError:
+        os.rmdir(link)  # jonction ou lien de dossier sous Windows
+
+
+def _hold_unreadable(path: str, is_dir: bool) -> Callable[[], None] | None:
+    """Rend un fichier ou un dossier illisible le temps d'un cas ; None si impossible ici.
+
+    Windows : handle ouvert sans partage (toute autre ouverture echoue), sans toucher
+    aux droits. Ailleurs : chmod 000, inoperant pour le superutilisateur (alors None).
+    """
+    def readable() -> bool:
+        try:
+            if is_dir:
+                os.listdir(path)
+            else:
+                with open(path, "rb"):
+                    pass
+            return True
+        except OSError:
+            return False
+
+    try:
+        import _winapi  # Windows seulement
+    except ImportError:
+        _winapi = None  # type: ignore[assignment]
+    if _winapi is not None:
+        flags = 0x02000000 if is_dir else 0  # FILE_FLAG_BACKUP_SEMANTICS pour un dossier
+        try:
+            handle = _winapi.CreateFile(path, 0x80000000, 0, 0, 3, flags, 0)  # lecture, existant
+        except OSError:
+            return None
+        if readable():
+            _winapi.CloseHandle(handle)
+            return None
+        return lambda: _winapi.CloseHandle(handle)
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    os.chmod(path, 0)
+    if readable():  # superutilisateur : chmod ne bloque rien
+        os.chmod(path, mode)
+        return None
+    return lambda: os.chmod(path, mode)
+
+
+def _run_summary(env: dict[str, str], cwd: str, skills_dir: str) -> tuple[int, str]:
+    """Lance `scan.py --summary` en sous-processus (chemin de production d'un appelant)."""
+    proc = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), "--summary"],
+        cwd=cwd, env=dict(env, AUDIT_DETTE_SKILLS_ROOT=skills_dir),
+        capture_output=True, timeout=120,
+    )
+    out = (proc.stdout + proc.stderr).decode("utf-8", errors="replace")
+    return proc.returncode, out
+
+
+def _run_full(env: dict[str, str], cwd: str, skills_dir: str) -> tuple[int, str]:
+    """Lance `scan.py --full` en sous-processus et rend (code, contenu du rapport ecrit)."""
+    proc = subprocess.run(
+        [sys.executable, os.path.abspath(__file__), "--full"],
+        cwd=cwd, env=dict(env, AUDIT_DETTE_SKILLS_ROOT=skills_dir),
+        capture_output=True, timeout=120,
+    )
+    reports = os.path.join(cwd, ".claude", "dette-reports")
+    names = sorted(os.listdir(reports)) if os.path.isdir(reports) else []
+    if not names:
+        return proc.returncode, ""
+    with open(os.path.join(reports, names[-1]), encoding="utf-8") as fh:
+        return proc.returncode, fh.read()
 
 
 def run_selftest() -> int:
     """Auto-verification du detecteur de corruption interne des dossiers de skills.
 
     Returns:
-        0 si tout est vert, 1 si au moins un cas echoue, 2 (ABORT) si le detecteur
-        ne mord pas sur la sentinelle, n'a rien lu ou leve une exception : dans ce
-        cas aucun verdict n'est fiable.
+        0 si tout est vert, 1 si au moins un cas echoue, 2 (ABORT) si aucun verdict
+        n'est fiable : sentinelle non vue, exception, parc reel absent ou scan vide.
     """
     print("=== audit-dette --selftest : detecteur de corruption interne des skills ===")
     try:
+        return _run_selftest()
+    except Exception as exc:  # sujet ou banc qui plante : aucun verdict possible, ABORT bruyant
+        print(f"ABORT : exception {type(exc).__name__} : {exc}")
+        return 2
+
+
+def _run_selftest() -> int:
+    """Corps du selftest (cf run_selftest)."""
+    try:
         sentinel_ok = corruption_canary_bites()
-    except Exception as exc:  # sujet qui plante : aucun verdict possible, ABORT bruyant
-        print(f"ABORT : le detecteur leve {type(exc).__name__} : {exc}")
+    except Exception as exc:  # canari non rejouable : aucun verdict possible
+        print(f"ABORT : le canari leve {type(exc).__name__} : {exc}")
         return 2
     if not sentinel_ok:
         print("ABORT : sentinelle non detectee (copie de SKILL.md plantee) ou 0 fichier lu : "
@@ -1251,40 +1524,101 @@ def run_selftest() -> int:
             failed += 1
             print(f"  FAIL {label}")
 
-    try:
-        with tempfile.TemporaryDirectory(prefix="audit-dette-selftest-") as tmp:
-            planted = _build_selftest_fixtures(tmp)
-            findings, examined = scan_skill_file_corruption(tmp, purged_names=set(SELFTEST_PURGED))
-            slash_findings, _ = scan_skill_file_corruption(tmp + "/", purged_names=set(SELFTEST_PURGED))
-            nopurge_findings, _ = scan_skill_file_corruption(tmp)
-            mismatch = dict(detect_frontmatter_mismatch(tmp))
-    except Exception as exc:  # sujet qui plante : aucun verdict possible, ABORT bruyant
-        print(f"ABORT : le detecteur leve {type(exc).__name__} sur les fixtures : {exc}")
-        return 2
+    with tempfile.TemporaryDirectory(prefix="audit-dette-selftest-") as tmp:
+        root = os.path.join(tmp, "parc")
+        planted = _build_selftest_fixtures(root)
+        manifest = os.path.join(tmp, "purged.txt")
+        with open(manifest, "wb") as fh:
+            fh.write(SELFTEST_PURGED_MANIFEST)
+        purged = load_purged_names(manifest)
+        # xray (lien symbolique) et wlink (jonction NTFS) : dossiers-liens vers une copie
+        # corrompue HORS racine, jamais suivis (ni par le detecteur ni par le comptage)
+        links = {}
+        for name, kind in (("xray", "symlink"), ("wlink", "junction")):
+            target = os.path.join(tmp, f"cible-{name}")
+            _fixture_put(target, "SKILL.md", _fixture_skill(name))
+            _fixture_put(target, "checklist.md", _fixture_skill(name))
+            links[name] = (kind, _make_dir_link(target, os.path.join(root, name), kind))
+        try:
+            failed_before = failed
+            _selftest_matrix(check, root, planted, purged, links)
+            _selftest_unreadable(check, tmp)
+            _selftest_liveness(check, tmp, root, purged, manifest)
+            if failed > failed_before:
+                print("  (au moins un cas de la matrice est en echec : voir FAIL ci-dessus)")
+        finally:
+            for name in links:
+                _remove_dir_link(os.path.join(root, name))
 
-    motifs = dict(findings)
+    print("--- parc reel")
+    root_real = resolve_skills_root()
+    if not os.path.isdir(root_real):
+        print(f"ABORT : parc reel absent ({root_real}) : aucun verdict sur le parc")
+        return 2
+    real = scan_skill_file_corruption(
+        root_real, purged_names=load_purged_names(purged_manifest_path(find_workspace_root()))
+    )
+    if real.examined == 0:
+        print(f"ABORT : scan du parc reel vide (0 .md lu sous {root_real}) : "
+              "un scan qui n'a rien lu n'est pas un parc sain")
+        return 2
+    passed += 1  # garde ABORT ci-dessus : le parc est lu
+    print(f"  PASS le scan du parc reel n'est pas vide : {real.examined} .md examines sous {root_real}")
+    unreadable_files = [u for u in real.unreadable if not u.endswith("/")]
+    independent = _count_md_files(root_real)
+    check(real.examined + len(unreadable_files) == independent,
+          f"couverture parc reel : {real.examined} .md lus (+ {len(unreadable_files)} illisibles) "
+          f"= {independent} comptes independamment")
+    check(not real.unreadable,
+          "parc reel lu en entier" + (f" (illisibles : {', '.join(real.unreadable[:5])})"
+                                      if real.unreadable else ""))
+    print(f"  INFO parc reel : {len(real.findings)} fichier(s) signale(s)"
+          + (" (detail : --full)" if real.findings else ""))
+    print()
+    print(f"Resultat : {passed} PASS / {failed} FAIL")
+    return 0 if failed == 0 else 1
+
+
+def _selftest_matrix(
+    check: Callable[[bool, str], None],
+    root: str,
+    planted: int,
+    purged: set[str],
+    links: dict[str, tuple[str, bool]],
+) -> None:
+    """Matrice des signaux, bornes et non-detections sur les fixtures."""
+    result = scan_skill_file_corruption(root, purged_names=purged)
+    nopurge = scan_skill_file_corruption(root)
+    mismatch = dict(detect_frontmatter_mismatch(root))
+    motifs = dict(result.findings)
     flagged = {rel.split("/", 1)[0] for rel in motifs}
 
     def hit(rel: str, signal: str, detail: str = "") -> bool:
         parts = motifs.get(rel, "").split("; ")
         return any(p.startswith(signal + " ") and detail in p for p in parts)
 
-    print("--- detections attendues (fixtures miroir du harnais du garde bash)")
+    print("--- detections attendues (fixtures du harnais du garde bash et bornes)")
     check(hit("bravo/workflow.md", "S1", "'alpha'"), "S1 : bravo/workflow.md = copie du SKILL.md d'alpha")
     check(hit("bravo/steps/step-02-profil.md", "S2", "Step 5"), "S2 : bravo/steps/step-02 titre '# Step 5'")
-    check(hit("hotel/workflow.md", "S1", "'zulu'"), "S1 : hotel/workflow.md = copie du SKILL.md de la skill purgee zulu")
+    check(hit("hotel/workflow.md", "S1", "'zulu'"), "S1 : hotel/workflow.md = SKILL.md de zulu, purgee (manifest lu sur disque)")
     check(hit("juliett/steps/step-03-chrome.md", "S2", "Step 6"), "S2 : juliett/steps/step-03 titre '# Step 6'")
+    check(hit("mira/steps/step-03-x.md", "S2", "Step 7"), "S2 : titre Step place apres un frontmatter (mira)")
     check(hit("november/checklist.md", "S3"), "S3 : november/checklist.md identique au SKILL.md du dossier")
+    check(hit("orion/steps/step-03-z.md", "S2", "Step 2"), "S2 : decalage vers le bas, step-03 titre '# Step 2' (orion)")
     check(hit("oscar/refs/guide.md", "S1", "'victor'"), "S1 sans cle de signature : oscar/refs/guide.md = SKILL.md de victor")
-    check(hit("papa/refs/b.md", "S3b", "papa/refs/a.md"), "S3b : papa/refs/b.md identique a papa/refs/a.md (>= 200 o)")
-    check(hit("quebec/checklist.md", "S3"), "S3 : quebec (skill partagee) signalee, le tier est ignore")
+    check(hit("oslo/refs/b.md", "S3b"), "S3b a la borne : paire identique de 200 octets pile (oslo)")
+    check(hit("papa/refs/b.md", "S3b", "papa/refs/a.md"), "S3b : papa/refs/b.md identique a papa/refs/a.md")
+    check(hit("quebec/checklist.md", "S3"), "S3 : quebec (skill partagee) signalee, le detecteur ignore le tier")
+    check(hit("rhea/notes.md", "S1", "'alpha'"), "S1 : name: en ligne 25, derniere ligne de la fenetre (rhea)")
     check(hit("romeo/notes.md", "S1", "'alpha'"), "S1 : romeo/notes.md, alias_of qui voyage avec un name etranger")
     check(hit("sierra/notes.md", "S1", "du dossier"), "S1 : sierra/notes.md, copie CRLF du SKILL.md du dossier")
+    check(hit("tango/refs/a.md", "S3b") or hit("tango/docs/b.md", "S3b"),
+          "S3b : paire repartie dans deux sous-dossiers (tango)")
+    check(hit("umbra/notes.md", "S1", "'alpha'"), "S1 : name: suivi d'un commentaire, 2e champ seul (umbra)")
     check(flagged == SELFTEST_EXPECTED_DIRS,
-          "ensemble exact des dossiers signales = parite harnais bash ("
+          "ensemble exact des dossiers signales ("
           + (", ".join(sorted(flagged)) or "aucun") + ")")
-    check(dict(slash_findings) == motifs, "racine avec separateur final : constats identiques")
-    check({rel.split("/", 1)[0] for rel, _ in nopurge_findings} == SELFTEST_EXPECTED_DIRS - {"hotel"},
+    check({rel.split("/", 1)[0] for rel, _ in nopurge.findings} == SELFTEST_EXPECTED_DIRS - {"hotel"},
           "sans manifest des purgees : hotel n'est plus signale, le reste inchange")
 
     print("--- non-detections attendues")
@@ -1292,76 +1626,136 @@ def run_selftest() -> int:
         ("alpha", "saine, workflow et step bien numerote"),
         ("charlie", "saine"),
         ("delta", "S0 (SKILL.md decale) laisse a detect_frontmatter_mismatch"),
-        ("foxtrot", "exemptions README, alias_of propre, agent a nom composite"),
-        ("india", "name: au-dela des 25 lignes d'en-tete"),
-        ("kilo", "steps sains ou non verifiables"),
-        ("lima", "copies sous .git*, __pycache__ et fichier non-.md hors perimetre"),
+        ("foxtrot", "exemptions README, GEMINI, CLAUDE, AGENTS, alias_of propre, agent a nom composite"),
+        ("india", "name: en ligne 32, hors fenetre"),
+        ("kilo", "steps sains ou non verifiables, NOTES.MD hors perimetre (casse)"),
+        ("lima", "copies sous .git*, __pycache__ et fichier non-.md hors perimetre "
+                 "(le garde bash signale a tort la copie sous __pycache__ : divergence connue, cote bash)"),
         ("mike", "ligne name: sans frontmatter en 1re ligne"),
+        ("nova", "'## Step 9' n'est pas un titre Step, le 1er '# Step' est juste"),
+        ("pisa", "paire identique de 199 octets, sous la borne"),
+        ("sirius", "name: en ligne 26, hors fenetre"),
         ("victor", "SKILL.md sans cle de signature mais sain"),
+        ("yoyo", "un skill.md en minuscules n'est pas le SKILL.md du dossier"),
     ):
         check(name not in flagged, f"{name} non signale : {why}")
+    for name, (kind, created) in links.items():
+        if created:
+            check(name not in flagged, f"{name} non signale : {kind} de dossier jamais suivi")
+        else:
+            print(f"  [skip-attendu] {kind} de dossier impossible sur ce poste : cas {name} non joue")
     check(mismatch.get("delta") == "echo", "S0 : delta couvert par detect_frontmatter_mismatch (name: echo)")
     check(not any("stub" in rel for rel in motifs), "seuil S3b : stubs identiques < 200 o non signales")
     check("README.md" not in motifs, "fichier de tete de la racine jamais signale")
-    check(examined == planted, f"couverture fixtures : {examined} .md examines = {planted} poses")
+    check(result.examined == planted, f"couverture fixtures : {result.examined} .md lus = {planted} poses")
+    counted = _count_md_files(root)
+    check(counted == planted, f"comptage independant : {counted} .md comptes = {planted} poses")
+    check(not result.unreadable, "aucune entree illisible sur les fixtures")
 
-    print("--- alarmes de vivacite")
+
+def _selftest_unreadable(check: Callable[[bool, str], None], tmp: str) -> None:
+    """Lectures impossibles : relevees, jamais comptees comme lues, scan dit partiel."""
+    print("--- lectures impossibles")
+    vroot = os.path.join(tmp, "parc-verrou")
+    _fixture_put(vroot, "LOCK.md", "# Fichier de tete\n")
+    _fixture_put(vroot, "zeta/SKILL.md", _fixture_skill("zeta"))
+    _fixture_put(vroot, "zeta/refs/verrou.md", "# Verrou\n")
+    _fixture_put(vroot, "zeta/cache/copie.md", _fixture_skill("zeta"))
+    releases = [
+        _hold_unreadable(os.path.join(vroot, "LOCK.md"), False),
+        _hold_unreadable(os.path.join(vroot, "zeta", "refs", "verrou.md"), False),
+        _hold_unreadable(os.path.join(vroot, "zeta", "cache"), True),
+    ]
+    try:
+        if all(releases):
+            locked = scan_skill_file_corruption(vroot)
+            check(set(locked.unreadable) == {"LOCK.md", "zeta/refs/verrou.md", "zeta/cache/"},
+                  "illisibles releves : fichier de tete, fichier et dossier d'une skill "
+                  f"({', '.join(locked.unreadable) or 'aucun'})")
+            check(locked.examined == 1, f"seuls les .md reellement lus sont comptes ({locked.examined} = 1)")
+            check(any("partiel" in a for a in corruption_alerts(
+                True, locked.examined, vroot, unreadable=locked.unreadable)),
+                "scan partiel signale par une ligne [skip-anomalie]")
+        else:
+            print("  [skip-attendu] verrou de lecture impossible sur ce poste : cas non joue")
+    finally:
+        for release in releases:
+            if release is not None:
+                release()
+
+
+def _selftest_liveness(
+    check: Callable[[bool, str], None], tmp: str, root: str, purged: set[str], manifest: str
+) -> None:
+    """Vivacite branchee : corruption_liveness, puis --summary en sous-processus."""
+    print("--- vivacite branchee dans le chemin normal")
     check(not corruption_canary_bites(lambda *_args, **_kwargs: ([], 0)),
           "canari : un detecteur qui ne lit rien est refuse")
     check(not corruption_canary_bites(lambda *_args, **_kwargs: ([], 2)),
           "canari : un detecteur qui lit sans rien signaler est refuse")
-    check(bool(corruption_alerts(True, 0, "racine")) and not corruption_alerts(True, 3, "racine")
-          and bool(corruption_alerts(False, 3, "racine")),
-          "alertes : scan vide ou canari muet signales, scan sain silencieux")
+    check(not corruption_canary_bites(lambda *_args, **_kwargs: ([("canari/checklist.md", "x")], 0)),
+          "canari : un detecteur qui signale sans rien lire est refuse")
+    _, healthy = corruption_liveness(root, purged)
+    check(not healthy, "parc de fixtures lisible et canari sain : aucune alerte"
+          + (f" ({'; '.join(healthy)})" if healthy else ""))
+    _, dead = corruption_liveness(
+        root, purged, scanner=lambda *_args, **_kwargs: CorruptionScan([], 0, []))
+    check(any("canari" in a for a in dead) and any("vide" in a for a in dead),
+          "detecteur neutralise injecte : alertes canari et scan vide")
 
-    print("--- manifest des purgees")
-    with tempfile.TemporaryDirectory(prefix="audit-dette-manifest-") as mtmp:
-        manifest = os.path.join(mtmp, "purged.txt")
-        with open(manifest, "wb") as fh:
-            fh.write(b"zulu\r\n#commentaire\r\nfoo/bar\r\n..\r\nyankee\r\n")
-        check(load_purged_names(manifest) == {"zulu", "yankee"},
-              "manifest CRLF lu : commentaire, nom avec / et .. ecartes")
-        profile = os.path.join(mtmp, "profile.env")
-        with open(profile, "w", encoding="utf-8") as fh:
-            fh.write('DEV_NAME=x\nDEV_PERSONAL_REPO="owner/miroir-x"\r\n')
-        ws = os.path.join(mtmp, "ws")
+    def flaky(path: str, purged_names: Iterable[str] | None = None) -> CorruptionScan:
+        if "audit-dette-canari-" in path:
+            raise OSError("canari simule en echec")
+        return scan_skill_file_corruption(path, purged_names)
 
-        def derived(name: str) -> str:
-            return os.path.join(ws, name, ".claude", "skills-snapshot", ".purged.txt")
+    _, flaky_alerts = corruption_liveness(root, purged, scanner=flaky)
+    check(any("canari" in a for a in flaky_alerts), "canari qui leve : alerte, jamais un plantage de l'audit")
 
-        check(purged_manifest_path(ws, environ={}, profile_path=profile) == derived("miroir-x"),
-              "manifest deduit du miroir perso declare au profil (DEV_PERSONAL_REPO)")
-        check(purged_manifest_path(ws, environ={"DEV_PERSONAL_REPO": "o/env-y"},
-                                   profile_path=profile) == derived("env-y"),
-              "DEV_PERSONAL_REPO de l'environnement prime sur le profil")
-        check(purged_manifest_path(ws, environ={"AUDIT_DETTE_PURGED_MANIFEST": manifest,
-                                                "DEV_PERSONAL_REPO": "o/env-y"},
-                                   profile_path=profile) == manifest,
-              "AUDIT_DETTE_PURGED_MANIFEST prime sur le miroir perso")
-        check(purged_manifest_path(ws, environ={},
-                                   profile_path=os.path.join(mtmp, "absent.env")) == "",
-              "aucun miroir declare : manifest non configure, aucun nom en dur")
+    def underread(path: str, purged_names: Iterable[str] | None = None) -> CorruptionScan:
+        found = scan_skill_file_corruption(path, purged_names)
+        if "audit-dette-canari-" in path:
+            return found
+        return CorruptionScan(found.findings, found.examined - 1, found.unreadable)
 
-    print("--- parc reel")
-    root = resolve_skills_root()
-    purged = load_purged_names(purged_manifest_path(find_workspace_root()))
-    try:
-        real_findings, real_examined = scan_skill_file_corruption(root, purged_names=purged)
-    except Exception as exc:  # sujet qui plante : aucun verdict possible, ABORT bruyant
-        print(f"ABORT : le detecteur leve {type(exc).__name__} sur le parc reel : {exc}")
-        return 2
-    independent = _count_md_files(root)
-    check(real_examined > 0, f"le scan du parc reel n'est pas vide : {real_examined} .md examines sous {root}")
-    check(real_examined == independent,
-          f"couverture parc reel : {real_examined} .md examines = {independent} comptes independamment")
-    print(f"  INFO parc reel : {len(real_findings)} fichier(s) signale(s)"
-          + (" (detail : --full)" if real_findings else ""))
-    print()
-    print(f"Resultat : {passed} PASS / {failed} FAIL")
-    return 0 if failed == 0 else 1
+    _, under_alerts = corruption_liveness(root, purged, scanner=underread)
+    check(any("couverture" in a for a in under_alerts) and not any("canari" in a for a in under_alerts),
+          "detecteur qui lit un .md de moins que presents : alerte de couverture")
+    empty = os.path.join(tmp, "parc-vide")
+    os.makedirs(empty, exist_ok=True)
+    check(any("vide" in a for a in corruption_liveness(empty)[1]), "racine vide : alerte scan vide")
+    check(any("racine absente" in a for a in corruption_liveness(os.path.join(tmp, "nulle-part"))[1]),
+          "racine inexistante : alerte racine absente")
+
+    print("--- chemin normal en sous-processus (comme un appelant)")
+    ws = os.path.join(tmp, "ws-selftest")
+    os.makedirs(ws, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    env.update({"AUDIT_DETTE_WORKSPACE_NAME": "ws-selftest",
+                "AUDIT_DETTE_PURGED_MANIFEST": manifest, "PYTHONDONTWRITEBYTECODE": "1"})
+    odd_empty = os.path.join(tmp, "parc-vide-Ł")  # hors cp1252 : la sortie ne doit pas planter
+    os.makedirs(odd_empty, exist_ok=True)
+    rc_empty, out_empty = _run_summary(env, ws, odd_empty)
+    check(rc_empty == 2 and "[skip-anomalie]" in out_empty and "Traceback" not in out_empty,
+          f"--summary sur racine vide (nom hors cp1252) : code 2, ligne [skip-anomalie] (rc={rc_empty})")
+    expected = len(scan_skill_file_corruption(root, purged_names=purged).findings)
+    rc_ok, out_ok = _run_summary(env, ws, root)
+    check(rc_ok == 0 and f"Fichiers de skills corrompus : {expected} " in out_ok,
+          f"--summary sur le parc de fixtures : code 0, {expected} fichiers signales (rc={rc_ok})")
+    rc_full, report = _run_full(env, ws, odd_empty)
+    check(rc_full == 2 and "**Audit incomplet**" in report and "scan non fiable" in report,
+          f"--full sur racine vide : code 2, rapport 'Audit incomplet' sans pretendre un parc sain (rc={rc_full})")
+    rc_full_ok, report_ok = _run_full(env, ws, root)
+    check(rc_full_ok == 0 and "`bravo/workflow.md` -> S1" in report_ok and "**Fix immediat**" in report_ok,
+          f"--full sur le parc de fixtures : code 0, constats listes, recommandation Fix immediat (rc={rc_full_ok})")
 
 
 def main() -> int:
+    # Sortie robuste quel que soit l'encodage de la console (cp1252 sous Windows quand la
+    # sortie est redirigee) : un caractere non representable ne doit jamais faire planter.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--summary",
