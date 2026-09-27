@@ -26,6 +26,11 @@ jobs:
       - name: Scan anti-fuite de l'arbre entier
         run: bash ci/leak-scan.sh --tree .
 
+      - name: Selftest du detecteur de corruption des skills (audit-dette)
+        # Dans ce job requis : un detecteur casse ou debranche ne doit pas pouvoir etre
+        # fusionne (sentinelle, bornes, branchement du chemin normal). Parc reel = skills/.
+        run: AUDIT_DETTE_SKILLS_ROOT=skills python3 skills/audit-dette/scan.py --selftest
+
       - name: Scan des messages de commit (defense en profondeur)
         run: |
           base="${{ github.event.pull_request.base.sha }}"
