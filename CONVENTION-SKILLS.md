@@ -57,7 +57,7 @@ Toute skill qui dépend du contexte projet charge ses variables explicitement :
 ## INITIALIZATION
 
 ### Configuration Loading
-- `current_domain` (SPINEX | WinCorp | TRIMAT)
+- `current_domain` (une valeur parmi les domaines déclarés dans le profil local, ex. `domaine-a` | `domaine-b`)
 - `current_client` (si applicable)
 - `communication_language` = FR
 - `date` = système
