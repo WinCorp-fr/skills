@@ -87,24 +87,33 @@ if [ ! -f "$DEPOT/package.json" ]; then
 fi
 
 # Version figée (jamais npx sans version), télémétrie coupée, lecture seule.
-( cd "$DEPOT" && DO_NOT_TRACK=1 FALLOW_TELEMETRY_DISABLED=1 npx -y fallow@3.53.0 --format json --quiet ) > "$SORTIE"
+# Un échec de fallow ne doit jamais passer pour un dépôt sain : sortie non nulle ou JSON vide = arrêt.
+if ! ( cd "$DEPOT" && DO_NOT_TRACK=1 FALLOW_TELEMETRY_DISABLED=1 npx -y fallow@3.53.0 --format json --quiet ) > "$SORTIE"; then
+  echo "[skip-anomalie] fallow a échoué sur $DEPOT : aucun résultat exploitable"
+  exit 1
+fi
 
 python3 - "$SORTIE" <<'EOF'
 import json, sys
-d = json.load(open(sys.argv[1], encoding="utf-8"))
-def walk(o):
-    if isinstance(o, dict):
-        for k, v in o.items():
-            if k in ("unused_dependencies", "unused_dev_dependencies", "unlisted_dependencies",
-                     "circular_dependencies", "unused_files") and isinstance(v, list):
-                for x in v:
-                    print(k, x.get("package_name") or x.get("path") or x.get("files"), x.get("path", ""))
-            else:
-                walk(v)
-    elif isinstance(o, list):
-        for x in o:
-            walk(x)
-walk(d)
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError) as err:
+    sys.exit(f"[skip-anomalie] sortie fallow illisible : {err}")
+if not isinstance(d, dict) or "check" not in d:
+    sys.exit("[skip-anomalie] sortie fallow sans section check : résultat non fiable")
+for diag in d.get("workspace_diagnostics", []):
+    if diag.get("degrades_analysis"):
+        print("ANALYSE DÉGRADÉE", diag.get("path", ""), diag.get("message", ""))
+# Toutes les catégories de check : dépendances, fichiers, exports, types, doublons d'export, cycles.
+for categorie, constats in d["check"].items():
+    if isinstance(constats, list):
+        for x in constats:
+            cible = x.get("package_name") or x.get("export_name") or x.get("files") or ""
+            print(categorie, x.get("path", ""), cible)
+# Code dupliqué : un groupe par ligne, avec ses fichiers.
+for groupe in d.get("dupes", {}).get("clone_groups", []):
+    fichiers = sorted({i.get("file") or i.get("path", "") for i in groupe.get("instances", [])})
+    print("clone_group", groupe.get("line_count"), "lignes", fichiers)
 EOF
 ```
 
