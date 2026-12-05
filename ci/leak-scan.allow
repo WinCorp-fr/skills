@@ -32,6 +32,13 @@ profile.env.template
 # Scanner Python du skill audit-dette (tier shared). Contenu .py scanne par le
 # denylist comme tout fichier textuel — revue humaine OK 2026-06-09.
 skills/audit-dette/scan.py
+
+# Controleur de livrables du skill verif-livrable (tier shared) : script, liste des
+# dependances, tests (fichiers fabriques a la volee, aucun binaire versionne). Contenu
+# scanne par le denylist comme tout fichier textuel. Revue humaine OK 2026-12-05.
+skills/verif-livrable/verif_livrable.py
+skills/verif-livrable/requirements.txt
+skills/verif-livrable/tests/test_verif_livrable.py
 #
 # Exemples futurs (decommenter avec revue humaine explicite + revue du binaire) :
 # skills/*/assets/*.png
