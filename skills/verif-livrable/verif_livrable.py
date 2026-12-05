@@ -84,17 +84,29 @@ MOTIFS_MARKDOWN: list[tuple[str, re.Pattern[str]]] = [
     ("ligne de tableau", re.compile(r"(?m)^[ \t]*\|[^|\n]*\|[^|\n]*\|[ \t]*$")),
 ]
 
+# R5 : LibreOffice remplit une cellule trop etroite d'autant de # qu'il en tient (## a 3
+# caracteres de large, ### au-dela) ; un mot isole fait seulement de # suffit.
+MOTIF_DIESES = re.compile(r"(?<!\S)#{2,}(?!\S)")
+
 MOTIF_TIRETS = re.compile(r"[\u2014\u2013]")
 
 MOTIF_ERREURS = re.compile(
     # Espace (insecable) toleree avant ! et ? : LibreOffice en francais rend « #DIV/0 ! ».
     r"#REF[   ]?!|#VALUE[   ]?!|#DIV/0[   ]?!|#N/A\b"
     r"|#NAME[   ]?\?|#NUM[   ]?!|#NULL[   ]?!"
-    r"|#VALEUR[   ]?!|#NOM[   ]?\?|Err:5\d\d"
+    r"|#VALEUR[   ]?!|#NOM[   ]?\?|#NOMBRE[   ]?!|#NUL[   ]?!|#CALC[   ]?!|#SPILL[   ]?!|#PROPAGATION[   ]?!|Err:5\d\d"
 )
 
 MOTIF_LIBELLE_EQUILIBRE = re.compile(
-    r"\b(?:[eé]carts?|diff[eé]rences?|d[eé]s[eé]quilibre|[eé]quilibre|contr[oô]les?)\b",
+    r"\b(?:[eé]carts?|diff[eé]rences?|d[eé]s[eé]quilibre|[eé]quilibre)\b",
+    re.I,
+)
+
+# Postes du PCG dont le solde n'a pas a etre nul (ecarts de conversion 476/477, ecarts de
+# reevaluation 105, differences de change) : jamais une ligne d'equilibre.
+MOTIF_LIBELLE_PAS_EQUILIBRE = re.compile(
+    r"[eé]carts? (?:de |d')(?:conversion|r[eé][eé]valuation|acquisition|change)"
+    r"|diff[eé]rences? (?:de |d')(?:conversion|change)",
     re.I,
 )
 
@@ -277,27 +289,42 @@ def controler_texte(lieu: str, texte: str, options: Options) -> list[Constat]:
 # --- Montants (R11) ------------------------------------------------------------------
 
 
-def montants_texte(texte: str) -> set[int]:
-    """Montants en centimes (valeur absolue) trouves dans un texte."""
+def montants_texte(texte: str, point_decimal: bool = False) -> set[int]:
+    """Montants en centimes (valeur absolue) trouves dans un texte.
+
+    Args:
+        texte: texte a analyser.
+        point_decimal: accepter `1234.50` sans devise (exports de sources). Dans un
+            livrable francais, un point suivi de chiffres est un numero de section
+            (« 3.2 Objet ») : il n'est retenu que suivi de € ou EUR.
+    """
     trouves: set[int] = set()
     for m in MOTIF_MONTANT.finditer(texte):
         if not (m.group("dec") or m.group("dev")):
             continue
+        if m.group("sep") == "." and not m.group("dev") and not point_decimal:
+            continue
         entier = re.sub(r"[ \u00a0\u202f.]", "", m.group("ent"))
         decimales = (m.group("dec") or "0").ljust(2, "0")
-        if m.group("sep") == "." and not m.group("dec"):
-            continue
         trouves.add(int(entier) * 100 + int(decimales))
     trouves.discard(0)
     return trouves
 
 
-def montant_cellule(valeur: Any, format_nombre: str) -> int | None:
-    """Montant en centimes d'une cellule Excel, ou None si ce n'est pas un montant."""
+def montant_cellule(valeur: Any, format_nombre: str, entiers: bool = False) -> int | None:
+    """Montant en centimes d'une cellule Excel, ou None si ce n'est pas un montant.
+
+    Args:
+        valeur: valeur calculee de la cellule.
+        format_nombre: format d'affichage de la cellule.
+        entiers: retenir aussi un entier sans format monetaire (cellule d'une source).
+    """
     if isinstance(valeur, bool) or not isinstance(valeur, (int, float)):
         return None
+    if "%" in format_nombre:  # 0.2 au format 0.00% s'affiche 20 % : pas un montant
+        return None
     monetaire = "€" in format_nombre or "0.00" in format_nombre or "0,00" in format_nombre
-    if float(valeur).is_integer() and not monetaire:
+    if float(valeur).is_integer() and not monetaire and not entiers:
         return None
     centimes = round(abs(float(valeur)) * 100)
     return centimes or None
@@ -308,42 +335,105 @@ def _formater_centimes(centimes: int) -> str:
     return f"{entier:,}".replace(",", " ") + f",{dec:02d}"
 
 
-def montants_source(chemin: Path, soffice: str | None) -> set[int]:
-    """Montants d'un fichier source."""
+@dataclass
+class MontantsSource:
+    """Montants d'une source : `types` (decimales ou devise) et `tous` (entiers compris)."""
+
+    types: set[int] = field(default_factory=set)
+    tous: set[int] = field(default_factory=set)
+    formules_sans_valeur: int = 0
+
+    def ajouter_texte(self, texte: str) -> None:
+        trouves = montants_texte(texte, point_decimal=True)
+        self.types |= trouves
+        self.tous |= trouves
+
+
+MOTIF_ENTIER_SEUL = re.compile(r"-?\d{1,3}(?:[ \u00a0\u202f]\d{3})+|-?\d+")
+
+
+def montants_source(chemin: Path, soffice: str | None) -> MontantsSource:
+    """Montants d'un fichier source.
+
+    Un montant tape dans la source (decimales ou devise) qui manque au livrable est
+    signale ; un entier d'une source (champ CSV ou cellule purement numerique) ne sert
+    qu'a ne pas declarer « invente » le meme montant ecrit avec ses centimes.
+    """
+    try:
+        return _montants_source(chemin, soffice)
+    except ErreurOutil:
+        raise
+    except Exception as exc:  # source corrompue : aucun verdict plutot qu'un faux propre
+        raise ErreurOutil(f"source illisible : {chemin.name} : {type(exc).__name__}: {exc}") from exc
+
+
+def _montants_source(chemin: Path, soffice: str | None) -> MontantsSource:
     suffixe = chemin.suffix.lower()
     if suffixe not in FORMATS_SOURCE:
         raise ErreurOutil(f"source de format non pris en charge : {chemin.name}")
     if not chemin.is_file():
         raise ErreurOutil(f"source introuvable : {chemin}")
+    resultat = MontantsSource()
     if suffixe in {".txt", ".md"}:
-        return montants_texte(chemin.read_text(encoding="utf-8", errors="replace"))
+        resultat.ajouter_texte(chemin.read_text(encoding="utf-8", errors="replace"))
+        return resultat
     if suffixe == ".csv":
         texte = chemin.read_text(encoding="utf-8-sig", errors="replace")
         champs = []
-        dialecte = csv.Sniffer().sniff(texte[:4096], delimiters=";,\t") if texte.strip() else None
-        for ligne in csv.reader(texte.splitlines(), dialecte or "excel"):
-            champs.extend(ligne)
-        trouves: set[int] = set()
+        try:
+            dialecte = csv.Sniffer().sniff(texte[:4096], delimiters=";,\t")
+        except csv.Error:  # une seule colonne (ou fichier vide) : une ligne = un champ
+            dialecte = None
+        if dialecte is None:
+            champs = texte.splitlines()
+        else:
+            for ligne in csv.reader(texte.splitlines(), dialecte):
+                champs.extend(ligne)
         for champ in champs:
-            trouves |= montants_texte(champ.strip())
-        return trouves
+            champ = champ.strip()
+            if MOTIF_ENTIER_SEUL.fullmatch(champ):
+                centimes = abs(int(re.sub(r"[ \u00a0\u202f]", "", champ))) * 100
+                if centimes:
+                    resultat.tous.add(centimes)
+            else:
+                resultat.ajouter_texte(champ)
+        return resultat
     if suffixe == ".pdf":
         fitz = _importer("fitz", "pymupdf")
-        with fitz.open(chemin) as doc:
-            return montants_texte("\n".join(page.get_text() for page in doc))
+        try:
+            with fitz.open(chemin) as doc:
+                resultat.ajouter_texte("\n".join(page.get_text() for page in doc))
+        except Exception as exc:
+            raise ErreurOutil(f"source pdf illisible : {chemin.name} : {exc}") from exc
+        return resultat
     if suffixe == ".docx":
-        return montants_texte("\n".join(t for _, t in segments_docx(chemin)))
+        resultat.ajouter_texte("\n".join(t for _, t in segments_docx(chemin)))
+        return resultat
+    openpyxl = _importer("openpyxl", "openpyxl")
+    try:
+        formules = openpyxl.load_workbook(chemin, data_only=False)
+    except Exception as exc:
+        raise ErreurOutil(f"source xlsx illisible : {chemin.name} : {exc}") from exc
     classeur = _charger_valeurs_xlsx(chemin, soffice, None)
-    trouves = set()
     for feuille in classeur.worksheets:
+        brutes = formules[feuille.title]
         for ligne in feuille.iter_rows():
             for cellule in ligne:
-                montant = montant_cellule(cellule.value, cellule.number_format or "")
-                if montant:
-                    trouves.add(montant)
+                brut = brutes[cellule.coordinate].value
+                if cellule.value is None and isinstance(brut, str) and brut.startswith("="):
+                    resultat.formules_sans_valeur += 1
+                format_nombre = cellule.number_format or ""
+                type_ = montant_cellule(cellule.value, format_nombre)
+                if type_:
+                    resultat.types.add(type_)
+                    resultat.tous.add(type_)
                 elif isinstance(cellule.value, str):
-                    trouves |= montants_texte(cellule.value)
-    return trouves
+                    resultat.ajouter_texte(cellule.value)
+                else:
+                    entier = montant_cellule(cellule.value, format_nombre, entiers=True)
+                    if entier:
+                        resultat.tous.add(entier)
+    return resultat
 
 
 def controler_montants(montants_livrable: set[int], options: Options, soffice: str | None,
@@ -351,11 +441,19 @@ def controler_montants(montants_livrable: set[int], options: Options, soffice: s
     """Regle R11 : montants inventes ou perdus par rapport aux sources."""
     if not options.sources:
         return
-    sources: set[int] = set()
+    types: set[int] = set()
+    tous: set[int] = set()
     for source in options.sources:
-        sources |= montants_source(source, soffice)
-    inventes = sorted(montants_livrable - sources)
-    perdus = sorted(sources - montants_livrable)
+        lu = montants_source(source, soffice)
+        types |= lu.types
+        tous |= lu.tous
+        if lu.formules_sans_valeur:
+            rapport.non_fait.append(
+                f"R11 : {source.name} a {lu.formules_sans_valeur} formule(s) sans valeur calculee "
+                "(rendu desactive) : leurs montants ne sont pas compares"
+            )
+    inventes = sorted(montants_livrable - tous)
+    perdus = sorted(types - montants_livrable)
     gravite = BLOQUANT if options.montants_stricts else ALERTE
     for centimes in inventes[:MAX_LISTE_MONTANTS]:
         rapport.ajouter(Constat("R11", "livrable", f"absent des sources : {_formater_centimes(centimes)}", gravite))
@@ -392,7 +490,7 @@ def controler_rendu(pdf: Path, options: Options, rapport: Rapport, *, excel: boo
                 rapport.ajouter(Constat("R7", lieu, f"{len(lignes)} ligne(s) seulement : " + " / ".join(lignes)[:80], ALERTE))
             if len(texte) > SEUIL_SURCHARGE:
                 rapport.ajouter(Constat("R8", lieu, f"{len(texte)} caracteres (seuil {SEUIL_SURCHARGE})", ALERTE))
-            if excel and "###" in texte:
+            if excel and MOTIF_DIESES.search(texte):
                 rapport.ajouter(Constat("R5", lieu, "### : colonne trop etroite pour sa valeur", BLOQUANT))
             if natif:
                 for police in page.get_fonts(full=False):
@@ -475,10 +573,20 @@ def controler_sommes(feuille: Any, rapport: Rapport) -> None:
             ia, ib = _lettre_vers_index(col_a), _lettre_vers_index(col_b)
             oublies: list[str] = []
             if ia == ib == cellule.column and cellule.row > lig_b:
+                # Bloc de donnees contigu juste au-dessus du debut de la plage (un en-tete
+                # texte l'arrete), puis entre la fin de la plage et la cellule du total.
+                r = lig_a - 1
+                while r >= 1 and _est_donnee(feuille.cell(row=r, column=ia).value):
+                    oublies.append(f"{col_a.upper()}{r}")
+                    r -= 1
                 for r in range(lig_b + 1, cellule.row):
                     if _est_donnee(feuille.cell(row=r, column=ia).value):
                         oublies.append(f"{col_a.upper()}{r}")
             elif lig_a == lig_b == cellule.row and cellule.column > ib:
+                c = ia - 1
+                while c >= 1 and _est_donnee(feuille.cell(row=lig_a, column=c).value):
+                    oublies.append(feuille.cell(row=lig_a, column=c).coordinate)
+                    c -= 1
                 for c in range(ib + 1, cellule.column):
                     voisine = feuille.cell(row=lig_a, column=c)
                     if _est_donnee(voisine.value):
@@ -518,22 +626,27 @@ def controler_xlsx(chemin: Path, options: Options, soffice: str | None,
                     for constat in controler_texte(lieu, brut, options):
                         rapport.ajouter(constat)
                     montants |= montants_texte(brut)
-                    if MOTIF_LIBELLE_EQUILIBRE.search(brut):
+                    if (MOTIF_LIBELLE_EQUILIBRE.search(brut)
+                            and not MOTIF_LIBELLE_PAS_EQUILIBRE.search(brut)):
                         libelle_equilibre = True
                 if isinstance(brut, str) and brut.startswith("="):
                     if valeur is None:
                         sans_valeur += 1
                     valeurs_formules.append((lieu, valeur))
+                elif isinstance(brut, (int, float)) and not isinstance(brut, bool):
+                    valeurs_formules.append((lieu, brut))  # classeur exporte en valeurs
                 if isinstance(valeur, str) and MOTIF_ERREURS.search(valeur):
                     rapport.ajouter(Constat("R4", lieu, valeur, BLOQUANT))
                 montant = montant_cellule(valeur, cellule.number_format or "")
                 if montant:
                     montants.add(montant)
-            if libelle_equilibre:
-                for lieu, valeur in valeurs_formules:
-                    if (isinstance(valeur, (int, float)) and not isinstance(valeur, bool)
-                            and abs(valeur) >= TOLERANCE_EQUILIBRE):
-                        rapport.ajouter(Constat("R10", lieu, f"ligne d'equilibre a {valeur} au lieu de 0", BLOQUANT))
+            if libelle_equilibre and valeurs_formules:
+                # Seule la derniere valeur de la ligne est l'ecart : sur « Total | 500 | 500 | 0 »
+                # les deux totaux ne sont pas des ecarts.
+                lieu, valeur = valeurs_formules[-1]
+                if (isinstance(valeur, (int, float)) and not isinstance(valeur, bool)
+                        and abs(valeur) >= TOLERANCE_EQUILIBRE):
+                    rapport.ajouter(Constat("R10", lieu, f"ligne d'equilibre a {valeur} au lieu de 0", BLOQUANT))
     if not a_du_texte:
         rapport.ajouter(Constat("R13", "classeur", "aucune cellule remplie", BLOQUANT))
     if sans_valeur:
@@ -562,6 +675,10 @@ def verifier(livrable: Path, options: Options) -> Rapport:
     except ErreurOutil as exc:
         rapport.code = CODE_OUTIL
         rapport.message = str(exc)
+        return rapport
+    except Exception as exc:  # bug ou fichier inattendu : aucun verdict, jamais « propre »
+        rapport.code = CODE_OUTIL
+        rapport.message = f"erreur inattendue : {type(exc).__name__}: {exc}"
         return rapport
     rapport.code = CODE_DEFAUTS if rapport.defauts else CODE_PROPRE
     return rapport
@@ -613,7 +730,13 @@ def _verifier(livrable: Path, options: Options, rapport: Rapport) -> None:
         montants = controler_xlsx(livrable, options, soffice, rapport)
         if not options.sans_rendu and soffice:
             pdf = convertir(soffice, livrable, "pdf", Path(tempfile.mkdtemp(prefix="verif-livrable-pdf-")))
-            controler_rendu(pdf, options, rapport, excel=True, natif=False)
+            deja = {(c.regle, c.extrait) for c in rapport.defauts + rapport.alertes}
+            for lieu, texte in controler_rendu(pdf, options, rapport, excel=True, natif=False):
+                for constat in controler_texte(lieu, texte, options):
+                    # R4 est deja verifie cellule par cellule ; un constat deja vu sur une
+                    # cellule n'est pas recompte sur la page.
+                    if constat.regle != "R4" and (constat.regle, constat.extrait) not in deja:
+                        rapport.ajouter(constat)
 
     if suffixe != ".xlsx":
         if not any(texte.strip() for _, texte in segments):

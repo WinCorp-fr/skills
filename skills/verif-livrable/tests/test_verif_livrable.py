@@ -151,7 +151,10 @@ def test_r3_tirets_et_levee() -> None:
     assert "R3" not in regles(vl.controler_texte("t", texte, vl.Options(autoriser_tirets=True)))
 
 
-@pytest.mark.parametrize("texte", ["#REF!", "#DIV/0!", "#DIV/0 !", "#N/A", "#NAME?", "#VALEUR!", "Err:502"])
+@pytest.mark.parametrize("texte", [
+    "#REF!", "#DIV/0!", "#DIV/0 !", "#N/A", "#NAME?", "#VALEUR!", "Err:502",
+    "#NOMBRE!", "#NUL!", "#CALC!", "#SPILL!", "#PROPAGATION!",
+])
 def test_r4_erreurs_de_calcul(texte: str) -> None:
     assert "R4" in regles(vl.controler_texte("t", texte, vl.Options()))
 
@@ -194,7 +197,12 @@ def test_r4_xlsx_formule_recalculee(tmp_path: Path, options: vl.Options, soffice
 
 
 def test_r5_colonne_trop_etroite(tmp_path: Path, options: vl.Options, soffice: str) -> None:
-    fichier = fabriquer_xlsx(tmp_path / "c.xlsx", {"A1": "Montant", "B1": 98765432.12}, {"B": 3})
+    # Format a 2 decimales fixe : LibreOffice ne peut pas reduire l'affichage (sous Linux,
+    # le format Standard passe en notation scientifique et n'affiche pas ###).
+    fichier = fabriquer_xlsx(tmp_path / "c.xlsx", {"A1": "Montant", "B1": 98765432.12}, {"B": 5})
+    openpyxl_classeur = openpyxl.load_workbook(fichier)
+    openpyxl_classeur.active["B1"].number_format = "#,##0.00"
+    openpyxl_classeur.save(fichier)
     rapport = vl.verifier(fichier, options)
     assert "R5" in regles(rapport.defauts), vl.formater(rapport)
 
@@ -350,3 +358,117 @@ def test_cli_json_et_code_de_sortie(tmp_path: Path) -> None:
     donnees = json.loads(resultat.stdout)
     assert donnees["verdict"] == "a corriger" and donnees["tour"] == 2
     assert donnees["defauts"][0]["regle"] == "R1"
+
+
+# --- Corrections de la relecture Codex (PR #27) ------------------------------------
+
+
+def test_r9_donnee_avant_le_debut_de_la_plage(tmp_path: Path) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "s.xlsx", {
+        "B1": "Montant", "B2": 10, "B3": 20, "B4": 30, "B5": 40, "B6": "=SUM(B3:B5)",
+    })
+    rapport = vl.verifier(fichier, vl.Options(sans_rendu=True))
+    r9 = [c for c in rapport.defauts if c.regle == "R9"]
+    assert r9 and "B2" in r9[0].extrait and "B1" not in r9[0].extrait
+
+
+def test_r10_constante_sur_ligne_equilibre(tmp_path: Path) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "q.xlsx", {"A1": "Ecart", "B1": 123})
+    rapport = vl.verifier(fichier, vl.Options(sans_rendu=True))
+    assert ("R10", "Feuil1!B1") in {(c.regle, c.lieu) for c in rapport.defauts}
+
+
+def test_r11_pourcentage_excel_pas_un_montant() -> None:
+    assert vl.montant_cellule(0.2, "0.00%") is None
+    assert vl.montant_cellule(12.5, "#,##0.00") == 1250
+
+
+def test_r11_source_csv_une_colonne(tmp_path: Path) -> None:
+    source = tmp_path / "s.csv"
+    source.write_text("Montant\n1234.50\n", encoding="utf-8")
+    assert vl.montants_source(source, None).types == {123450}
+
+
+def test_r1_texte_de_formule_excel_rendu(tmp_path: Path, options: vl.Options, soffice: str) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "f.xlsx", {"A1": "Statut", "B1": '="TO"&"DO"'})
+    rapport = vl.verifier(fichier, options)
+    assert any(c.regle == "R1" and c.lieu.startswith("page") for c in rapport.defauts), vl.formater(rapport)
+
+
+def test_r5_motif_dieses() -> None:
+    assert vl.MOTIF_DIESES.search("Montant ##")
+    assert vl.MOTIF_DIESES.search("Montant\n###\n")
+    assert not vl.MOTIF_DIESES.search("Tarif #1 du catalogue")
+
+
+# --- Corrections de la relecture adverse du verificateur -----------------------------
+
+
+def test_p1_source_pdf_corrompue_code_outil(tmp_path: Path) -> None:
+    source = tmp_path / "s.pdf"
+    source.write_bytes(b"%PDF-1.4 tronque")
+    livrable = fabriquer_pdf(tmp_path / "l.pdf", [TEXTE_PROPRE])
+    rapport = vl.verifier(livrable, vl.Options(sans_rendu=True, sources=[source]))
+    assert rapport.code == vl.CODE_OUTIL, vl.formater(rapport)
+
+
+def test_p1_exception_imprevue_code_outil(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    livrable = fabriquer_pdf(tmp_path / "l.pdf", [TEXTE_PROPRE])
+
+    def boum(*_: object, **__: object) -> None:
+        raise KeyError("inattendu")
+
+    monkeypatch.setattr(vl, "controler_montants", boum)
+    rapport = vl.verifier(livrable, vl.Options(sans_rendu=True))
+    assert rapport.code == vl.CODE_OUTIL and "KeyError" in rapport.message
+
+
+def test_r10_totaux_puis_ecart_nul(tmp_path: Path) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "q.xlsx", {
+        "A1": "Debit", "B1": 500, "A2": "Credit", "C2": 500,
+        "A5": "Ecart", "B5": 500, "C5": 500, "D5": 0,
+    })
+    rapport = vl.verifier(fichier, vl.Options(sans_rendu=True))
+    assert "R10" not in regles(rapport.defauts), vl.formater(rapport)
+
+
+def test_r10_ecart_de_conversion_pas_un_equilibre(tmp_path: Path) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "q.xlsx", {"A1": "Ecarts de conversion actif", "B1": 1250.4})
+    rapport = vl.verifier(fichier, vl.Options(sans_rendu=True))
+    assert "R10" not in regles(rapport.defauts)
+
+
+def test_r11_numero_de_section_pas_un_montant() -> None:
+    assert vl.montants_texte("3.2 Objet du contrat") == set()
+    assert vl.montants_texte("Total 1234.50 EUR") == {123450}
+    assert vl.montants_texte("3.2 Objet", point_decimal=True) == {320}
+
+
+def test_r11_entier_source_pas_invente_ni_perdu(tmp_path: Path) -> None:
+    source = tmp_path / "s.csv"
+    source.write_text("libelle;montant\nLoyer;1200\nAnnee;2026\n", encoding="utf-8")
+    livrable = fabriquer_pdf(tmp_path / "l.pdf", ["Loyer 1 200,00 EUR"])
+    rapport = vl.verifier(livrable, vl.Options(sans_rendu=True, sources=[source]))
+    assert not [c for c in rapport.alertes if c.regle == "R11"], vl.formater(rapport)
+
+
+def test_r11_source_xlsx_formules_sans_valeur(tmp_path: Path) -> None:
+    source = fabriquer_xlsx(tmp_path / "s.xlsx", {"A1": "Total", "B1": "=2+3"})
+    livrable = fabriquer_pdf(tmp_path / "l.pdf", [TEXTE_PROPRE])
+    rapport = vl.verifier(livrable, vl.Options(sans_rendu=True, sources=[source]))
+    assert any("s.xlsx" in n and "sans valeur calculee" in n for n in rapport.non_fait)
+
+
+def test_r1_r2_r3_dans_des_cellules_xlsx(tmp_path: Path) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "t.xlsx", {
+        "A1": "[A COMPLETER]", "A2": "**gras**", "A3": "Bilan \u2014 2026",
+    })
+    rapport = vl.verifier(fichier, vl.Options(sans_rendu=True))
+    assert {"R1", "R2", "R3"} <= set(regles(rapport.defauts)), vl.formater(rapport)
+
+
+def test_r13_classeur_vide(tmp_path: Path) -> None:
+    fichier = fabriquer_xlsx(tmp_path / "v.xlsx", {})
+    rapport = vl.verifier(fichier, vl.Options(sans_rendu=True))
+    assert "R13" in regles(rapport.defauts)
+    assert rapport.code == vl.CODE_DEFAUTS
