@@ -1,6 +1,6 @@
 ---
 name: audit-dette
-description: "Audit dette silencieuse — scan SKILL.md (pre-check, skips typés, drift), refs path:line mortes, dette-tracker.jsonl, garde anti-drift des templates SDD (sync-spec-template). Génère rapport actionnable. Use: audit dette, dette report, dette tracker, scan dette."
+description: "Audit dette silencieuse : scan SKILL.md (pre-check, skips typés, drift), refs path:line mortes, dette-tracker.jsonl, garde anti-drift des templates SDD (sync-spec-template), code mort et dépendances npm inutilisées d'un dépôt TypeScript/JavaScript (fallow). Génère rapport actionnable. Use: audit dette, dette report, dette tracker, scan dette, dépendances inutilisées, code mort, qu'est-ce qui ne sert plus."
 allowed-tools: Bash, Read, Write
 tier: shared
 shared_since: 2026-06-09
@@ -69,6 +69,63 @@ fi
 
 Reporter la sortie dans le récap de l'audit : chaque ligne `DRIFT` / `ABSENT` / `HORS-MANIFEST` est une dette actionnable (réparation en 1 commande : `--apply`, qui passe par PR — ruleset org). `RETARD-ASSUME` (forseti) est un état documenté (décision vault greffe-spec-kit 2026-08-15), pas une alerte.
 
+### Étape 1ter : code mort et dépendances inutilisées (fallow), sur demande
+
+Quand : toute question « qu'est-ce qui ne sert plus ? » sur un dépôt TypeScript/JavaScript (dépendances npm, fichiers, exports, doublons, cycles d'import), ou `/audit-dette --fallow <dossier du dépôt>`. Jamais dans le passage automatique du rituel de début de session : 30 s à 1 min 30 par dépôt. Sans objet pour un dépôt Python (heimdall, mimir, odin). Pourquoi fallow plutôt qu'une recherche à la main : mesure du 05/12/2026 sur bifrost, 32 s et 11 dépendances trouvées sur 11, contre 8 min et 7 sur 11 (`wincorp-workspace/chantiers/2026-12-codegraph-etat/RAPPORT.md`, section 8).
+
+```bash
+DEPOT="<dossier du dépôt>"   # racine du dépôt (ou de son worktree), là où est package.json
+SORTIE="$(mktemp)"
+
+if ! command -v npx >/dev/null 2>&1; then
+  echo "[skip-anomalie] npx absent : installer Node 20+"
+  exit 1
+fi
+if [ ! -f "$DEPOT/package.json" ]; then
+  echo "[skip-attendu] $DEPOT sans package.json : fallow ne couvre que TypeScript/JavaScript"
+  exit 0
+fi
+
+# Version figée (jamais npx sans version), télémétrie coupée, lecture seule.
+# Un échec de fallow ne doit jamais passer pour un dépôt sain : sortie non nulle ou JSON vide = arrêt.
+if ! ( cd "$DEPOT" && DO_NOT_TRACK=1 FALLOW_TELEMETRY_DISABLED=1 npx -y fallow@3.53.0 --format json --quiet ) > "$SORTIE"; then
+  echo "[skip-anomalie] fallow a échoué sur $DEPOT : aucun résultat exploitable"
+  exit 1
+fi
+
+python3 - "$SORTIE" <<'EOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError) as err:
+    sys.exit(f"[skip-anomalie] sortie fallow illisible : {err}")
+if not isinstance(d, dict) or "check" not in d:
+    sys.exit("[skip-anomalie] sortie fallow sans section check : résultat non fiable")
+for diag in d.get("workspace_diagnostics", []):
+    if diag.get("degrades_analysis"):
+        print("ANALYSE DÉGRADÉE", diag.get("path", ""), diag.get("message", ""))
+# Toutes les catégories de check : dépendances, fichiers, exports, types, doublons d'export, cycles.
+for categorie, constats in d["check"].items():
+    if isinstance(constats, list):
+        for x in constats:
+            cible = x.get("package_name") or x.get("export_name") or x.get("files") or ""
+            print(categorie, x.get("path", ""), cible)
+# Code dupliqué : un groupe par ligne, avec ses fichiers.
+for groupe in d.get("dupes", {}).get("clone_groups", []):
+    fichiers = sorted({i.get("file") or i.get("path", "") for i in groupe.get("instances", [])})
+    print("clone_group", groupe.get("line_count"), "lignes", fichiers)
+EOF
+```
+
+Chaque constat est un **candidat**, jamais une preuve. Avant tout retrait, le vérifier par recherche texte dans le dépôt (hors `node_modules`, verrous et `package.json`). Fausses alertes déjà rencontrées (05/12/2026) :
+
+- police lue par chemin dans `node_modules` (`next/font/local`, `path: '../../node_modules/@fontsource-variable/...'`) : bifrost, 4 polices signalées à tort ;
+- dépendance exigée par un cadre sans import direct (`graphql` pour Payload) : frigg-cms ;
+- script lancé à la main ou en ligne de commande, vu comme fichier inutilisé : thor `scripts/_diag-*`, émetteurs de sindri ;
+- modèle de site (`sites/_template-vitrine`) : ses dépendances servent aux sites créés à partir de lui.
+
+Ne jamais lancer `fallow fix` sans validation, ni `fallow hooks install` (il pose ses propres crochets git, en conflit avec ceux de `deploy-git-hooks.sh`). fallow laisse un cache `.fallow/` qui s'exclut lui-même de git. Un retrait confirmé passe par une PR du dépôt concerné (build, lint et tests verts).
+
 ### Étape 2 — Présenter le rapport
 
 Si `--full` : le scan génère `<workspace>/.claude/dette-reports/dette-report-YYYY-MM-DD.md`. Le présenter en lecture brève + invitation à drill-down.
@@ -93,6 +150,7 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 | `<workspace>/.claude/dette-tracker.jsonl` | TODO/FIXME/HACK/XXX non tracés |
 | code applicatif du workspace (`.ts/.js/.py`) | Marqueurs debug oubliés (`console.log`, `debugger`, `pdb.set_trace`), hors chemins CLI/scripts/workers/tests |
 | copies de `SPEC-TEMPLATE.md` du parc | Drift d'empreinte vs master saga (étape 1bis, garde `wincorp-saga/scripts/sync-spec-template.sh`) |
+| dépôt TypeScript/JavaScript désigné (sur demande) | Dépendances npm inutilisées ou non déclarées, fichiers inutilisés, cycles d'import (étape 1ter, fallow 3.53.0 figé) |
 
 ## Format du rapport
 
@@ -120,3 +178,4 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 - `dette-tracker.jsonl` est append-only — l'audit lit, ne réécrit pas.
 - Premier passage (tracker absent) : message neutre, pas d'alerte.
 - Pre-check `python3` obligatoire — si absent, skip-anomalie.
+- Pre-check `npx` obligatoire pour l'étape 1ter : si absent, skip-anomalie.
