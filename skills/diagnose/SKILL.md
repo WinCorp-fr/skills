@@ -32,6 +32,7 @@ La discipline « pas de fix sans cause racine » est supposée acquise. Cette sk
 
 <step n="0" goal="Figer le symptôme + geler les écritures">
   <action>Reformuler le symptôme en termes FALSIFIABLES : quoi exactement, dans quelles conditions, à quelle fréquence, depuis quand. Distinguer « ce qui est observé » de « ce qu'on en déduit ».</action>
+  <action>**Commande de reproduction ROUGE (05/12/2026)** : écrire UNE commande exécutable qui montre le symptôme aujourd'hui (code de sortie non nul, ou sortie fausse visible), la lancer et coller sa sortie. Elle devient le test de régression de l'étape 4 et la preuve de fin : verte après le fix. Si aucune repro n'est possible, l'écrire « Repro : impossible, parce que … » : c'est un fait, il oriente la source (C) de l'étape 2.</action>
   <action>Si prior_attempts fourni : les lister — ce sont des hypothèses déjà jouées, pas des faits acquis.</action>
   <action>Choisir le slug du diagnostic : `<date>-<symptôme-court-kebab>` (ex : `2026-06-13-export-500-intermittent`).</action>
   <action>GEL : annoncer qu'aucun code ne sera modifié avant l'étape 4. Toute pulsion de « petit fix rapide » est suspendue jusqu'à preuve.</action>
@@ -65,7 +66,7 @@ La discipline « pas de fix sans cause racine » est supposée acquise. Cette sk
 
 <step n="4" goal="Proposer un plan de fix GROUPÉ — avant tout commit">
   <action>À partir des seuls faits : décrire UN plan qui traite TOUS les maillons fautifs ensemble (pas un patch par symptôme).</action>
-  <action>Inclure systématiquement : (a) le test de régression à écrire AVANT le fix (rouge d'abord, prouve la cause) ; (b) le revert des prior_attempts qui traitaient un faux symptôme (sinon = dette qui masquera le prochain incident) ; (c) les effets de bord attendus sur les autres maillons.</action>
+  <action>Inclure systématiquement : (a) le test de régression à écrire AVANT le fix (rouge d'abord, prouve la cause), bâti sur la commande de reproduction de l'étape 0 ; (b) le revert des prior_attempts qui traitaient un faux symptôme (sinon = dette qui masquera le prochain incident) ; (c) les effets de bord attendus sur les autres maillons.</action>
   <action>Si le fix dépend d'une RÈGLE MÉTIER ou réglementaire non établie (valeur par défaut d'un cas limite, libellé normé, traitement d'une exonération, règle d'arrondi…), elle devient un POINT DE VALIDATION BLOQUANT — jamais une décision silencieuse de Claude. Présenter les options, demander la règle, ne pas deviner.</action>
   <action>Présenter le plan en 5-10 lignes max, puis passer à l'étape 5 : l'artefact de diagnostic écrit remplace l'accord de Tan avant tout Edit/commit (fin du gel, plan amont du 24/10/2026). Tan lit le diagnostic après coup ; le fix reste réversible par git.</action>
   <check if="le plan contient un POINT DE VALIDATION BLOQUANT (règle métier ou réglementaire non établie)">
@@ -90,6 +91,12 @@ La discipline « pas de fix sans cause racine » est supposée acquise. Cette sk
 
 ## Symptôme figé
 <quoi exactement · conditions · fréquence · depuis quand>
+
+## Reproduction
+- Commande : `<commande exacte>`
+- Sortie avant fix (rouge) : <extrait>
+- Sortie après fix (verte) : <à remplir après le fix>
+- (ou) Repro impossible, parce que : <motif>
 
 ## Correctifs déjà tentés (et pourquoi insuffisants)
 - <prior_attempt 1> : <pourquoi ça n'a pas tenu, à la lumière des faits>
@@ -116,6 +123,7 @@ La discipline « pas de fix sans cause racine » est supposée acquise. Cette sk
 ## Checklist de sortie
 
 - [ ] Symptôme reformulé de façon falsifiable (observé ≠ déduit)
+- [ ] Commande de reproduction lancée et vue rouge (ou « repro impossible » motivé)
 - [ ] Tous les maillons de la chaîne énumérés (pas de raccourci vers le suspect favori)
 - [ ] Preuves collectées par sous-agents LECTURE SEULE (aucun Edit pendant le run)
 - [ ] Tableau faits sourcés vs hypothèses rempli, chaque fait porte sa preuve
