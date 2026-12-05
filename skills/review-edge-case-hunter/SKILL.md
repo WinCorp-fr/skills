@@ -12,7 +12,7 @@ Source : adapté de `bmad-review-edge-case-hunter` (BMAD-METHOD v6, 2026-04-08).
 
 - Si un **diff** est fourni → scanner uniquement les hunks, lister les boundaries directement reachable depuis les lignes changées et qui manquent un guard explicite dans le diff
 - Si **pas de diff** (full file/function) → traiter tout le contenu fourni comme scope
-- Ignorer le reste du codebase sauf si le contenu référence explicitement des fonctions externes
+- **Lire hors du diff (05/12/2026)** : les appelants de chaque fonction ou signature modifiée (recherche du nom dans le dépôt) et les fonctions qu'elle appelle. Un guard peut exister en amont (le chemin est alors géré, discard), un appelant peut fournir une valeur que le nouveau code ne gère plus (finding, `location` = la ligne de l'appelant). Le reste du codebase reste hors scope
 
 ## Inputs
 
@@ -46,7 +46,7 @@ Source : adapté de `bmad-review-edge-case-hunter` (BMAD-METHOD v6, 2026-04-08).
 - Walker tous les chemins : control flow (conditionals, loops, error handlers, early returns) + domain boundaries (transitions de valeurs/états/conditions)
 - Dériver les edge classes pertinentes du contenu lui-même — pas de checklist fixe
 - Exemples typiques : missing else/default, unguarded inputs, off-by-one loops, arithmetic overflow, implicit type coercion, race conditions, timeout gaps, null/undefined, empty string vs null, division par zéro, encoding (UTF-8 vs latin-1), dates aux limites (29 février, DST), montants négatifs, devises mixtes, TVA hors-norme, comptes PCG inexistants
-- Pour chaque path : déterminer si géré
+- Pour chaque path : déterminer si géré, en tenant compte des guards trouvés chez les appelants lus hors du diff
 - Collecter uniquement les non gérés
 
 ### Step 3 : Validate Completeness
