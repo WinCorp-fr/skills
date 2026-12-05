@@ -13,3 +13,4 @@
 - `review-adversarial` — tier: shared
 - `review-edge-case-hunter` — tier: shared
 - `seo-audit` — tier: shared
+- `verif-livrable` — tier: shared

@@ -1,0 +1,45 @@
+name: verif-livrable
+# Banc d'essai du controleur de livrables (skills/verif-livrable) : chaque regle est
+# attaquee par un fichier a defaut plante. LibreOffice est installe et EXIGE
+# (VERIF_LIVRABLE_EXIGER_SOFFICE=1) : un test de rendu saute ferait echouer le job,
+# jamais passer pour un succes.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'skills/verif-livrable/**'
+      - '.github/workflows/verif-livrable.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'skills/verif-livrable/**'
+      - '.github/workflows/verif-livrable.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: LibreOffice (rendu Word et Excel)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libreoffice-calc libreoffice-writer
+          soffice --version
+
+      - name: Dependances Python
+        run: pip install -r skills/verif-livrable/requirements.txt
+
+      - name: Banc d'essai (defauts plantes, LibreOffice exige)
+        env:
+          VERIF_LIVRABLE_EXIGER_SOFFICE: '1'
+        run: python -m pytest skills/verif-livrable/tests -q -rs
