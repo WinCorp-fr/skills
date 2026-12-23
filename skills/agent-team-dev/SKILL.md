@@ -2,10 +2,11 @@
 tier: shared
 name: agent-team-dev
 description: >
-  Templates Agent Teams pour le développement WinCorp. Lance des équipes
-  d'agents spécialisés (production + challengers) qui travaillent en parallèle
-  avec boucles d'itération. Utiliser pour les tâches de dev complexes :
-  multi-fichiers, cross-repo, refactoring majeur, nouvelle feature.
+  Templates Agent Teams pour le développement WinCorp : 3 agents par défaut,
+  2 tours de correction au maximum. Utiliser quand le travail se découpe en
+  parties indépendantes menées en même temps : refactoring cross-repo, bug
+  multi-couche, feature dont le code et les tests avancent séparément. Pas pour
+  un travail qui s'enchaîne, même sur plusieurs fichiers.
 ---
 
 # Agent Teams — Templates de développement WinCorp
@@ -14,14 +15,18 @@ Prérequis : `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` dans `~/.claude/settings.j
 
 ## Quand utiliser
 
-- Développement touchant 3+ fichiers
+Le travail contient au moins deux parties qui avancent en même temps sans s'attendre :
+
 - Refactoring cross-repo (ex: wincorp-mimir + wincorp-heimdall + wincorp-bifrost)
-- Nouvelle feature avec architecture à concevoir
-- Bug multi-couche (API + Web + DB)
-- Tout développement où la qualité justifie le coût en tokens
+- Bug multi-couche (API + Web + DB), une hypothèse par couche
+- Nouvelle feature dont le contrat est écrit : le code et les tests partent de lui séparément
+
+Le nombre de fichiers ne suffit pas à justifier une équipe.
 
 ## Quand NE PAS utiliser
 
+- Travail qui s'enchaîne (chaque étape attend la précédente), même sur plusieurs fichiers :
+  une seule session, puis une relecture à la fin
 - Fix simple, tâche mono-fichier
 - Création de skill/agent
 - Tâches métier d'un domaine client (comptabilité, fiscalité, juridique…) — utiliser les skills/subagents dédiés
@@ -31,6 +36,7 @@ Prérequis : `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` dans `~/.claude/settings.j
 
 Ne scinder le travail en plusieurs teammates QUE si au moins un critère est vrai :
 
+- **Parties indépendantes** (ex : deux repos adaptés en même temps au même contrat)
 - **Outils/permissions différents** (ex : l'un écrit le code, l'autre est en lecture seule pour la review)
 - **Modèle différent** (ex : Sonnet build vs Opus review)
 - **Garde-fous différents** (ex : producteur vs challenger à mandat adverse)
@@ -49,46 +55,52 @@ Un persona affûté ne rattrape jamais un mandat flou. Chaque teammate spawné r
 
 Les blocs « Sortie attendue par teammate » des templates ci-dessous sont à adapter, jamais à supprimer.
 
+## Plafonds — valables pour tous les templates
+
+- **3 agents par défaut.** 4 ou 5 seulement si l'utilisateur le demande ou l'accepte ; jamais plus de 5
+  sans son accord.
+- **Une seule relecture, une fois le travail produit**, pas après chaque étape.
+- **2 tours de correction au maximum.** Le relecteur ne revérifie que ce qui a été corrigé. Après le
+  2e tour, l'équipe s'arrête et la session remet à l'utilisateur les objections restantes, avec leur preuve.
+- **Même échec deux fois** : changer d'approche ou s'arrêter, jamais une 3e tentative identique.
+
 ---
 
-## Template 1 — Production + Challengers (standard)
+## Template 1 — Production + Relecture (standard, 3 agents)
 
-Pour le développement de features ou de modules :
+Pour une feature ou un module. La session principale écrit d'abord le contrat (interfaces, flux de
+données, arbitrages tranchés) : les deux producteurs partent de lui sans s'attendre.
 
 ```
 Crée une agent team pour {description de la tâche}.
+Contrat à respecter : {chemin du contrat ou de la spec}.
 
-Équipe production (travaillent en parallèle) :
-- Un teammate "architecte" qui conçoit la structure, les interfaces
-  et le data flow. Produit un fichier ARCHITECTURE.md avant que
-  l'implémentation commence.
+Équipe :
 - Un teammate "implementeur" qui code les fonctions en respectant
   les conventions du repo ({conventions spécifiques}).
-  Attend l'ARCHITECTURE.md de l'architecte avant de coder.
-- Un teammate "testeur" qui écrit les tests (pattern TDD red-green-refactor)
-  au fur et à mesure que l'implémenteur produit du code.
-
-Équipe challengers (contestent les résultats) :
-- Un teammate "bug-hunter" qui cherche activement les bugs,
-  edge cases, erreurs logiques, et failles de sécurité.
-- Un teammate "reviewer" qui challenge les choix d'architecture
-  et propose des alternatives si pertinent.
+- Un teammate "testeur" qui écrit les tests à partir du contrat,
+  en même temps que l'implémenteur, sans attendre son code.
+- Un teammate "relecteur", en lecture seule, qui commence quand les deux
+  autres ont fini : bugs, cas limites, erreurs logiques, failles de
+  sécurité, écarts au contrat.
 
 Sortie attendue par teammate (1 tâche = 1 objectif) :
-- architecte : ARCHITECTURE.md avec sections Interfaces / Data flow / Arbitrages
-  (2-3 options par arbitrage, parti pris tranché)
 - implementeur : code + liste des fichiers modifiés en path:line
-- testeur : tests nommés d'après la règle vérifiée, rouges avant le code, verts après
-- bug-hunter : findings numérotés — fichier:ligne, symptôme, preuve reproductible
-- reviewer : verdict par choix d'archi (VALIDE / CONTESTE + alternative argumentée)
+- testeur : tests nommés d'après la règle vérifiée, rouges sans le code, verts avec
+- relecteur : findings numérotés (fichier:ligne, symptôme, preuve reproductible),
+  chacun classé majeur ou mineur
 
 Règles :
-- Les challengers envoient leur feedback directement aux producteurs
-- Les producteurs corrigent et les challengers re-vérifient
-- Itérer jusqu'à 0 objection majeure + tous les tests passent
+- Seuls les findings majeurs ouvrent un tour de correction ; les mineurs sont listés
+- 2 tours de correction au maximum, puis arrêt et liste des objections restantes
+- Terminé = tous les tests passent et aucun finding majeur ouvert
 - Conventions : {TypeScript strict | Python 3.12+ Ruff | etc.}
 - Ne pas toucher aux fichiers hors scope : {liste des fichiers protégés}
 ```
+
+Renfort possible, sur demande ou accord de l'utilisateur : un "architecte" qui écrit le contrat avant les
+autres (arbitrages structurants encore ouverts), un second relecteur dédié à la sécurité (connexion,
+droits, cloisonnement entre clients).
 
 ## Template 2 — Debug par hypothèses concurrentes
 
@@ -111,9 +123,11 @@ Sortie attendue par investigateur (1 tâche = 1 objectif) :
 
 Règles adversariales :
 - Chaque investigateur doit non seulement prouver sa théorie mais
-  CONTESTER celles des autres avec des arguments factuels
-- Quand un consensus émerge, un investigateur implémente le fix
-  et les autres vérifient que ça résout effectivement le bug
+  CONTESTER celles des autres avec des arguments factuels, en un seul tour
+- Quand une cause est prouvée, un investigateur implémente le fix
+  et un autre vérifie que ça résout effectivement le bug
+- Aucune cause prouvée après 2 tours : arrêt, avec les faits établis et
+  les hypothèses écartées
 - Produire un post-mortem à la fin : cause racine + fix + leçons (1 fichier .md)
 ```
 
@@ -131,17 +145,17 @@ Crée une agent team pour refactorer {description}.
   et vérifie les endpoints (pytest-asyncio)
 - Un teammate "web" qui adapte wincorp-bifrost côté frontend
   et vérifie le build (vitest + next build)
-- Un teammate "integration" qui vérifie que tout fonctionne ensemble
-  (tests end-to-end, pas de régression)
 
 Sortie attendue par teammate (1 tâche = 1 objectif) :
 - common / api / web : diff + résultat des vérifications de son repo
-  (commande exacte + exit code), transmis au teammate integration
-- integration : rapport de non-régression listant les commandes rejouées et leur statut
+  (commande exacte + exit code)
 
-Ordre de dépendance : common → api → web → integration
-Le teammate integration ne commence que quand les 3 autres ont fini.
+Ordre : common d'abord, puis api et web en même temps.
+Web attend api seulement si le contrat de l'API change.
 ```
+
+La session principale fait elle-même la vérification d'ensemble à la fin (tests end-to-end, commandes
+rejouées et leur statut) : pas de 4e agent pour cela.
 
 ---
 
@@ -159,7 +173,4 @@ Selon le repo ciblé, injecter les conventions appropriées :
 ## Consommation de tokens
 
 Les Agent Teams consomment 3-10x plus qu'une session simple selon le nombre d'agents.
-Recommandation :
-- **3 agents** : tâche moyenne (1 producteur + 1 testeur + 1 reviewer)
-- **5 agents** : tâche complexe (template standard production + challengers)
-- **Ne jamais dépasser 5 agents** sauf cas exceptionnel validé par l'utilisateur
+Nombre d'agents et nombre de tours : section « Plafonds ».
