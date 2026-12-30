@@ -167,7 +167,7 @@ Selon le repo ciblé, injecter les conventions appropriées :
 |------|------------|
 | wincorp-mimir | Python 3.12+, pytest, Ruff, Decimal pour les montants, typage strict |
 | wincorp-heimdall | Python 3.12+, FastAPI, pytest-asyncio, Supabase asyncpg, JWT auth |
-| wincorp-bifrost | TypeScript strict, Next.js 14 App Router, React 19, Tailwind, @supabase/ssr |
+| wincorp-bifrost | TypeScript strict, Next.js 15 App Router, React 19, Tailwind, @supabase/ssr |
 | wincorp-thor | TypeScript, Playwright, Claude Vision, profiles YAML |
 
 ## Consommation de tokens
