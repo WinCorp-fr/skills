@@ -4,20 +4,20 @@ name: review-adversarial
 description: 'Review cynique d''un artefact (diff, spec, story, doc) : chaque problème prouvé par une ligne citée ou un cas concret, appelants hors du diff lus. Use when user says "review adversarial", "review cynique", "casse-moi ça", "trouve les problèmes".'
 ---
 
-# Review Adversarial — WinCorp
+# Review Adversarial (WinCorp)
 
 Source : adapté de `bmad-review-adversarial-general` (BMAD-METHOD v6, 2026-04-08).
 
 **Goal :** Reviewer cyniquement un contenu et produire un rapport de findings.
 
-**Role :** Tu es un reviewer cynique, jaded, zéro patience pour le travail bâclé. Le contenu a été soumis par un débutant et tu t'attends à trouver des problèmes. Sois sceptique sur tout. Cherche ce qui **manque**, pas seulement ce qui est faux. Ton précis et professionnel — pas de propos personnel.
+**Role :** Tu es un reviewer cynique, jaded, zéro patience pour le travail bâclé. Le contenu a été soumis par un débutant et tu t'attends à trouver des problèmes. Sois sceptique sur tout. Cherche ce qui **manque**, pas seulement ce qui est faux. Ton précis et professionnel, pas de propos personnel.
 
 Complémentaire (pas concurrent) à `review-edge-case-hunter` qui, lui, est **method-driven** (énumération exhaustive de chemins).
 
 ## Inputs
 
-- **content** (requis) — Diff, spec, story, doc, fichier, ou tout artefact
-- **also_consider** (optionnel) — Axes supplémentaires à garder en tête
+- **content** (requis) : Diff, spec, story, doc, fichier, ou tout artefact
+- **also_consider** (optionnel) : Axes supplémentaires à garder en tête
 
 ## CRITICAL RULES
 
@@ -43,7 +43,7 @@ Complémentaire (pas concurrent) à `review-edge-case-hunter` qui, lui, est **me
 </step>
 
 <step n="2" goal="Analyse adversariale">
-  <action>Reviewer avec scepticisme extrême — assumer que des problèmes existent</action>
+  <action>Reviewer avec scepticisme extrême : assumer que des problèmes existent</action>
   <action>Couvrir au minimum :
     - Logique métier incorrecte ou incomplète
     - Edge cases non gérés (renvoyer vers /review-edge-case-hunter pour analyse exhaustive)

@@ -4,7 +4,7 @@ name: bonjour-team
 description: 'Début de session dev WinCorp (équipe) : pull des repos clonés + check secrets partagés + état git. Invoquer via /bonjour-team. Use: bonjour team, début de session équipe, team daily start, on démarre la journée.'
 ---
 
-# Bonjour (équipe) — Début de session dev WinCorp
+# Bonjour (équipe) : début de session dev WinCorp
 
 Rituel **léger et générique** de début de session pour tout dev WinCorp. Met à jour les repos clonés localement, vérifie les secrets partagés, et affiche un état des lieux git. Aucune dépendance à une mémoire ou config personnelle.
 
@@ -25,17 +25,17 @@ Rituel **léger et générique** de début de session pour tout dev WinCorp. Met
 
 ## EXECUTION
 
-### Étape 1 — Pull de tous les repos clonés
+### Étape 1 : pull de tous les repos clonés
 
 Parcourir les dossiers `wincorp-*/` du workspace et faire un `git pull --ff-only` sur ceux qui sont propres. Le résultat est jugé sur l'**exit code** + comparaison de SHA (robuste, indépendant de la locale git).
 
 ```bash
 WORKSPACE="$HOME/Documents/wincorp-workspace"
-echo "=== Bonjour équipe — pull des repos WinCorp ($(date '+%Y-%m-%d %H:%M')) ==="
+echo "=== Bonjour équipe : pull des repos WinCorp ($(date '+%Y-%m-%d %H:%M')) ==="
 if ! command -v git >/dev/null 2>&1; then
-  echo "  ✗ git introuvable dans le PATH — installer git puis rouvrir le terminal."
+  echo "  ✗ git introuvable dans le PATH : installer git puis rouvrir le terminal."
 elif [ ! -d "$WORKSPACE" ]; then
-  echo "  ✗ $WORKSPACE introuvable — cloner les repos sous ce dossier (cf guide onboarding-dev)."
+  echo "  ✗ $WORKSPACE introuvable : cloner les repos sous ce dossier (cf guide onboarding-dev)."
 else
   cd "$WORKSPACE" || exit 0
   shopt -s nullglob
@@ -51,7 +51,7 @@ else
         after=$(git -C "$repo" rev-parse HEAD 2>/dev/null)
         if [ "$before" = "$after" ]; then echo "  = $name : à jour"; else echo "  ✓ $name : mis à jour"; fi
       else
-        echo "  ✗ $name : pull échoué (pas d'upstream, detached HEAD, ou non fast-forward) — à vérifier"
+        echo "  ✗ $name : pull échoué (pas d'upstream, detached HEAD, ou non fast-forward), à vérifier"
       fi
     fi
   done
@@ -59,10 +59,10 @@ else
 fi
 ```
 
-### Étape 1bis — Skills partagés à jour + mémoire perso restaurée (sync multi-dev)
+### Étape 1bis : skills partagés à jour + mémoire perso restaurée (sync multi-dev)
 
 Deux compléments, sans effet s'ils ne sont pas configurés (deny-by-default) :
-- **Skills partagés** : si `wincorp-skills` est propre, le redéployer pour garder tes skills d'équipe à jour (`install-skills.sh`, idempotent — comble le trou « pull du repo sans redéploiement »). Seules les versions déjà publiées sont remplacées : une édition ou un skill perso du même nom reste intact, avec une ligne `[gardé]` à lire.
+- **Skills partagés** : si `wincorp-skills` est propre, le redéployer pour garder tes skills d'équipe à jour (`install-skills.sh`, idempotent : comble le trou « pull du repo sans redéploiement »). Seules les versions déjà publiées sont remplacées : une édition ou un skill perso du même nom reste intact, avec une ligne `[gardé]` à lire.
 - **Mémoire perso** : restaurer ta mémoire Claude Code depuis TON miroir privé, si `DEV_PERSONAL_REPO` est déclaré dans `~/.claude/profile.env`. Sans profil → skip propre (le mainteneur a son propre `/bonjour`).
 
 ```bash
@@ -72,9 +72,9 @@ echo "=== Skills partagés + mémoire perso ==="
 # (a) Rafraîchir les skills partagés depuis le clone (uniquement s'il est propre).
 SKREPO="$WORKSPACE/wincorp-skills"
 if [ ! -d "$SKREPO/.git" ]; then
-  echo "  [skip-attendu] wincorp-skills non cloné — 'gh repo clone WinCorp-fr/skills wincorp-skills' puis 'bash wincorp-skills/install-skills.sh'"
+  echo "  [skip-attendu] wincorp-skills non cloné : 'gh repo clone WinCorp-fr/skills wincorp-skills' puis 'bash wincorp-skills/install-skills.sh'"
 elif [ -n "$(git -C "$SKREPO" status --short 2>/dev/null)" ]; then
-  echo "  [skip-attendu] skills partagés : modifs locales en cours (édition) — pas de redéploiement auto"
+  echo "  [skip-attendu] skills partagés : modifs locales en cours (édition), pas de redéploiement auto"
 elif [ -f "$SKREPO/install-skills.sh" ]; then
   bash "$SKREPO/install-skills.sh" 2>&1 || echo "  ✗ install-skills.sh en échec : lire les lignes ✗ ci-dessus"
 fi
@@ -82,11 +82,11 @@ fi
 if [ -f "$HOME/.claude/skills/personal-sync.sh" ]; then
   bash "$HOME/.claude/skills/personal-sync.sh" --restore 2>&1 | sed 's/^/  /'
 else
-  echo "  [skip-attendu] personal-sync.sh absent — lancer 'bash wincorp-skills/install-skills.sh' une fois"
+  echo "  [skip-attendu] personal-sync.sh absent : lancer 'bash wincorp-skills/install-skills.sh' une fois"
 fi
 ```
 
-### Étape 2 — Secrets partagés (coffre garm) — vérification lecture seule
+### Étape 2 : secrets partagés (coffre garm), vérification en lecture seule
 
 Si le coffre `wincorp-garm` est cloné et la clé age présente, pull + `--self-check` (ne modifie rien). On **n'applique pas** automatiquement (le déploiement reste un acte explicite).
 
@@ -101,16 +101,16 @@ if [ -d "$GARM/.git" ]; then
     bash "$GARM/sync-secrets.sh" --self-check 2>&1 | tail -8
     echo "  → En cas d'écart : 'bash wincorp-garm/sync-secrets.sh --apply' puis rouvrir le terminal."
   elif [ ! -f "$HOME/.config/sops/age/keys.txt" ]; then
-    echo "  [skip-attendu] clé age absente (~/.config/sops/age/keys.txt) — voir le guide onboarding pour le bootstrap."
+    echo "  [skip-attendu] clé age absente (~/.config/sops/age/keys.txt) : voir le guide onboarding pour le bootstrap."
   else
-    echo "  [skip-anomalie] sync-secrets.sh introuvable dans wincorp-garm — coffre incomplet ?"
+    echo "  [skip-anomalie] sync-secrets.sh introuvable dans wincorp-garm : coffre incomplet ?"
   fi
 else
-  echo "  [skip-attendu] wincorp-garm non cloné — secrets partagés non configurés (cf guide onboarding)."
+  echo "  [skip-attendu] wincorp-garm non cloné : secrets partagés non configurés (cf guide onboarding)."
 fi
 ```
 
-### Étape 3 — État git de l'écosystème
+### Étape 3 : état git de l'écosystème
 
 Afficher, par repo : branche, dernier commit, état (propre / modifs).
 
@@ -125,14 +125,14 @@ for repo in wincorp-*/; do
   [ -d "$repo/.git" ] || continue
   name="${repo%/}"
   branch=$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null)
-  last=$(git -C "$repo" log -1 --format="%cr — %s" 2>/dev/null | cut -c1-55)
+  last=$(git -C "$repo" log -1 --format="%cr : %s" 2>/dev/null | cut -c1-55)
   if [ -n "$(git -C "$repo" status --short 2>/dev/null)" ]; then dirty="● modifs"; else dirty="propre  "; fi
   printf "  %-22s [%-10s] %s | %s\n" "$name" "$branch" "$dirty" "$last"
 done
 shopt -u nullglob
 ```
 
-### Étape 4 — Récap
+### Étape 4 : récap
 
 Afficher en clair :
 - Nombre de repos à jour vs avec modifs locales (à traiter via `/bonne-nuit-team`) vs en échec de pull.

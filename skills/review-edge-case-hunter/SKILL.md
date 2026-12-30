@@ -1,10 +1,10 @@
 ---
 tier: shared
 name: review-edge-case-hunter
-description: 'Énumération exhaustive des chemins et conditions limites — report uniquement les edge cases non gérés. Method-driven, pas attitude-driven. Use when user says "edge cases", "chasse aux cas limites", "audit exhaustif chemins".'
+description: 'Énumération exhaustive des chemins et conditions limites, report uniquement les edge cases non gérés. Method-driven, pas attitude-driven. Use when user says "edge cases", "chasse aux cas limites", "audit exhaustif chemins".'
 ---
 
-# Edge Case Hunter — WinCorp
+# Edge Case Hunter (WinCorp)
 
 Source : adapté de `bmad-review-edge-case-hunter` (BMAD-METHOD v6, 2026-04-08). **Orthogonal** à `review-adversarial` : ici, méthode mécanique d'énumération de chemins, pas opinion.
 
@@ -16,15 +16,15 @@ Source : adapté de `bmad-review-edge-case-hunter` (BMAD-METHOD v6, 2026-04-08).
 
 ## Inputs
 
-- **content** (requis) — Diff, full file, ou function
-- **also_consider** (optionnel) — Axes supplémentaires
+- **content** (requis) : Diff, full file, ou function
+- **also_consider** (optionnel) : Axes supplémentaires
 
 ## CRITICAL RULES
 
 - **MANDATORY : Execute steps in EXACT ORDER. DO NOT skip or reorder.**
-- **Méthode = exhaustive path enumeration** — marcher mécaniquement chaque branche, pas chasser à l'intuition
-- **Reporter UNIQUEMENT les paths sans handling** — discard silencieusement ceux qui sont gérés
-- **NE PAS éditorialiser, pas de filler — findings only**
+- **Méthode = exhaustive path enumeration** : marcher mécaniquement chaque branche, pas chasser à l'intuition
+- **Reporter UNIQUEMENT les paths sans handling** : discard silencieusement ceux qui sont gérés
+- **NE PAS éditorialiser, pas de filler : findings only**
 
 ## EXECUTION
 
@@ -40,11 +40,11 @@ Source : adapté de `bmad-review-edge-case-hunter` (BMAD-METHOD v6, 2026-04-08).
 
 ### Step 2 : Exhaustive Path Analysis
 
-**Walk every branching path and boundary condition within scope — report only unhandled ones.**
+**Walk every branching path and boundary condition within scope, report only unhandled ones.**
 
 - Si `also_consider` fourni → l'incorporer
 - Walker tous les chemins : control flow (conditionals, loops, error handlers, early returns) + domain boundaries (transitions de valeurs/états/conditions)
-- Dériver les edge classes pertinentes du contenu lui-même — pas de checklist fixe
+- Dériver les edge classes pertinentes du contenu lui-même, pas de checklist fixe
 - Exemples typiques : missing else/default, unguarded inputs, off-by-one loops, arithmetic overflow, implicit type coercion, race conditions, timeout gaps, null/undefined, empty string vs null, division par zéro, encoding (UTF-8 vs latin-1), dates aux limites (29 février, DST), montants négatifs, devises mixtes, TVA hors-norme, comptes PCG inexistants
 - Pour chaque path : déterminer si géré, en tenant compte des guards trouvés chez les appelants lus hors du diff
 - Collecter uniquement les non gérés
