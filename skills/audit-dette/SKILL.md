@@ -6,7 +6,7 @@ tier: shared
 shared_since: 2026-06-09
 ---
 
-# Workflow "Audit dette" — couche d'audit du système dette-zéro
+# Workflow "Audit dette" : couche d'audit du système dette-zéro
 
 ## Objectif
 
@@ -20,7 +20,7 @@ Scanner l'écosystème pour les dettes silencieuses non couvertes par les hooks 
 
 ## Configuration (multi-dev)
 
-Le scanner résout son schéma au runtime depuis l'environnement du dev courant. Variables surchargeables — à renseigner dans le profil dev local si votre arborescence diffère :
+Le scanner résout son schéma au runtime depuis l'environnement du dev courant. Variables surchargeables, à renseigner dans le profil dev local si votre arborescence diffère :
 
 | Variable | Rôle | Défaut |
 |---|---|---|
@@ -29,21 +29,21 @@ Le scanner résout son schéma au runtime depuis l'environnement du dev courant.
 | `AUDIT_DETTE_NOTE_PREFIX` | préfixe des notes scannées pour refs mortes | `feedback_` |
 | `AUDIT_DETTE_SLUG_SUFFIX` | suffixe du slug projet (dossier mémoire) | `-Documents-<workspace>` |
 
-## Procédure — Exécuter dans l'ordre
+## Procédure : exécuter dans l'ordre
 
-### Étape 1 — Lancer le scan
+### Étape 1 : lancer le scan
 
 ```bash
 SKILL_DIR="$HOME/.claude/skills/audit-dette"
 SCAN_PY="$SKILL_DIR/scan.py"
 
 if [ ! -f "$SCAN_PY" ]; then
-  echo "[skip-anomalie] scan.py absent dans $SKILL_DIR — skill non installé correctement"
+  echo "[skip-anomalie] scan.py absent dans $SKILL_DIR : skill non installé correctement"
   exit 1
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "[skip-anomalie] python3 absent — installer Python 3.10+"
+  echo "[skip-anomalie] python3 absent : installer Python 3.10+"
   exit 1
 fi
 
@@ -52,7 +52,7 @@ MODE="${1:---full}"
 python3 "$SCAN_PY" "$MODE"
 ```
 
-### Étape 1bis — Garde anti-drift des templates SDD
+### Étape 1bis : garde anti-drift des templates SDD
 
 Les copies de `wincorp-saga/SPEC-TEMPLATE.md` dans le parc re-driftent en silence quand le master évolue (constat 2026-08-15 : 2 générations de retard sur 10 copies). Check lecture seule :
 
@@ -67,7 +67,7 @@ else
 fi
 ```
 
-Reporter la sortie dans le récap de l'audit : chaque ligne `DRIFT` / `ABSENT` / `HORS-MANIFEST` est une dette actionnable (réparation en 1 commande : `--apply`, qui passe par PR — ruleset org). `RETARD-ASSUME` (forseti) est un état documenté (décision vault greffe-spec-kit 2026-08-15), pas une alerte.
+Reporter la sortie dans le récap de l'audit : chaque ligne `DRIFT` / `ABSENT` / `HORS-MANIFEST` est une dette actionnable (réparation en 1 commande : `--apply`, qui passe par PR, ruleset org). `RETARD-ASSUME` (forseti) est un état documenté (décision vault greffe-spec-kit 2026-08-15), pas une alerte.
 
 ### Étape 1ter : code mort et dépendances inutilisées (fallow), sur demande
 
@@ -126,13 +126,13 @@ Chaque constat est un **candidat**, jamais une preuve. Avant tout retrait, le v�
 
 Ne jamais lancer `fallow fix` sans validation, ni `fallow hooks install` (il pose ses propres crochets git, en conflit avec ceux de `deploy-git-hooks.sh`). fallow laisse un cache `.fallow/` qui s'exclut lui-même de git. Un retrait confirmé passe par une PR du dépôt concerné (build, lint et tests verts).
 
-### Étape 2 — Présenter le rapport
+### Étape 2 : présenter le rapport
 
 Si `--full` : le scan génère `<workspace>/.claude/dette-reports/dette-report-YYYY-MM-DD.md`. Le présenter en lecture brève + invitation à drill-down.
 
 Si `--summary` : afficher les lignes de stats (TODO non tracés, drift skills, frontmatter mismatch, content anomalies, templates corrompus, agents au nom divergent ou absent, refs mortes, marqueurs debug).
 
-### Étape 3 — Proposer 3 actions
+### Étape 3 : proposer 3 actions
 
 1. **Sprint dette ciblé** : si > 30 entrées non tracées OU dette > 90 jours → chantier dédié de cleanup.
 2. **Fix immédiat** : si dette critique (drift skills, agent au nom divergent ou absent, ref path:line morte sur règle active) → fix dans la session courante. Un agent au nom divergent ou absent se restaure depuis l'historique git du miroir AVANT toute synchronisation : sinon la copie écrasée se propage aux autres postes.
@@ -175,7 +175,7 @@ Ne jamais auto-fixer sans validation utilisateur explicite (sauf trivial : ajout
 
 - Ne JAMAIS modifier de fichier sans validation user (lecture seule par défaut).
 - Le rapport markdown est versionné dans le workspace pour traçabilité historique.
-- `dette-tracker.jsonl` est append-only — l'audit lit, ne réécrit pas.
+- `dette-tracker.jsonl` est append-only : l'audit lit, ne réécrit pas.
 - Premier passage (tracker absent) : message neutre, pas d'alerte.
-- Pre-check `python3` obligatoire — si absent, skip-anomalie.
+- Pre-check `python3` obligatoire : si absent, skip-anomalie.
 - Pre-check `npx` obligatoire pour l'étape 1ter : si absent, skip-anomalie.

@@ -4,7 +4,7 @@ name: correct-course
 description: 'Gérer un changement significatif en cours de sprint sans tout casser. Analyse impact cross-artifacts et produit une Sprint Change Proposal. Use when user says "correct course", "on change de cap", "pivot sprint", ou "j''ai un imprévu".'
 ---
 
-# Correct Course — Sprint Change Management
+# Correct Course : Sprint Change Management
 
 Source : adapté de `bmad-correct-course` (BMAD-METHOD v6, 2026-04-08). Comble un gap fréquent : les pivots de sprint gérés à la main avec des notes de reprise éparpillées.
 
@@ -19,10 +19,10 @@ Source : adapté de `bmad-correct-course` (BMAD-METHOD v6, 2026-04-08). Comble u
 
 ## Inputs
 
-- **trigger** (requis) — Description de l'imprévu (1-3 phrases)
-- **sprint_context** (optionnel) — Chemin vers le plan ou les notes du sprint en cours. Si absent, la skill fonctionne en mode dégradé gracieux : elle demande le contexte minimal à l'utilisateur au lieu d'échouer.
-- **frozen_modules** (optionnel) — Liste de modules / repos gelés ou en pause à protéger. Si le trigger les touche → alerte bloquante.
-- **severity** (optionnel) — blocker | high | medium | low
+- **trigger** (requis) : Description de l'imprévu (1-3 phrases)
+- **sprint_context** (optionnel) : Chemin vers le plan ou les notes du sprint en cours. Si absent, la skill fonctionne en mode dégradé gracieux : elle demande le contexte minimal à l'utilisateur au lieu d'échouer.
+- **frozen_modules** (optionnel) : Liste de modules / repos gelés ou en pause à protéger. Si le trigger les touche → alerte bloquante.
+- **severity** (optionnel) : blocker | high | medium | low
 
 ## EXECUTION
 
@@ -61,7 +61,7 @@ Source : adapté de `bmad-correct-course` (BMAD-METHOD v6, 2026-04-08). Comble u
     1. Trigger (description + severity)
     2. Contexte sprint au moment du changement
     3. Impact cross-artifacts (tableau)
-    4. Options possibles (au moins 2 — ex: rollback, pivot, parallèle)
+    4. Options possibles (au moins 2, ex : rollback, pivot, parallèle)
     5. Recommandation argumentée
     6. Plan d'action si validation
     7. Risques résiduels</action>
@@ -73,7 +73,7 @@ Source : adapté de `bmad-correct-course` (BMAD-METHOD v6, 2026-04-08). Comble u
   <check if="validé">
     <action>Mettre à jour le plan / les notes du sprint avec le nouveau cap (si sprint_context fourni)</action>
     <action>Créer une story file si chantier multi-fichiers</action>
-    <action>HANDOFF — ne pas implémenter dans cette skill</action>
+    <action>HANDOFF : ne pas implémenter dans cette skill</action>
   </check>
 </step>
 

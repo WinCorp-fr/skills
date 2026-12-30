@@ -4,7 +4,7 @@ name: distill
 description: 'Compression lossless (pas summary) de docs source pour consommation LLM. Stages Analyze/Compress/Verify. Use when user says "distill", "distille", "compresse pour LLM", ou avant un /recall lourd.'
 ---
 
-# Distill — Document Distillation Engine
+# Distill : Document Distillation Engine
 
 Source : adapté de `bmad-distillator` (BMAD-METHOD v6, 2026-04-08).
 
@@ -14,16 +14,16 @@ Source : adapté de `bmad-distillator` (BMAD-METHOD v6, 2026-04-08).
 
 - MANDATORY : Execute ALL steps IN EXACT ORDER
 - HALT immediately on missing inputs
-- NEVER summarize — preserve all facts. Strip only redundancy, formatting overhead, and prose connectors.
-- Respecter `.claude/rules/05-skill-writing.md` (convention d'écriture des skills) avant toute modification de cette skill
+- NEVER summarize: preserve all facts. Strip only redundancy, formatting overhead, and prose connectors.
+- Respecter `wincorp-skills/CONVENTION-SKILLS.md` (convention d'écriture des skills) avant toute modification de cette skill
 
 ## Inputs
 
-- **source_documents** (requis) — Chemins/globs vers docs à distiller
-- **downstream_consumer** (optionnel) — Quel workflow consomme le distillat ? (ex : "préparation /recall", "handoff Opus→Sonnet", "story file"). Sert à juger signal vs bruit. Si omis : tout préserver.
-- **token_budget** (optionnel) — Taille cible. Si dépassement : trigger split sémantique.
-- **output_path** (optionnel) — Défaut : adjacent au doc primaire avec suffixe `-distillate.md`
-- **--validate** (flag) — Round-trip : reconstruire et diff vs original
+- **source_documents** (requis) : Chemins/globs vers docs à distiller
+- **downstream_consumer** (optionnel) : Quel workflow consomme le distillat ? (ex : "préparation /recall", "handoff Opus→Sonnet", "story file"). Sert à juger signal vs bruit. Si omis : tout préserver.
+- **token_budget** (optionnel) : Taille cible. Si dépassement : trigger split sémantique.
+- **output_path** (optionnel) : Défaut : adjacent au doc primaire avec suffixe `-distillate.md`
+- **--validate** (flag) : Round-trip : reconstruire et diff vs original
 
 ## Cas d'usage prioritaires
 

@@ -9,7 +9,7 @@ description: >
   un travail qui s'enchaîne, même sur plusieurs fichiers.
 ---
 
-# Agent Teams — Templates de développement WinCorp
+# Agent Teams : templates de développement WinCorp
 
 Prérequis : `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` dans `~/.claude/settings.json`.
 
@@ -29,10 +29,10 @@ Le nombre de fichiers ne suffit pas à justifier une équipe.
   une seule session, puis une relecture à la fin
 - Fix simple, tâche mono-fichier
 - Création de skill/agent
-- Tâches métier d'un domaine client (comptabilité, fiscalité, juridique…) — utiliser les skills/subagents dédiés
+- Tâches métier d'un domaine client (comptabilité, fiscalité, juridique…) : utiliser les skills/subagents dédiés
 - Tâches purement exploratoires (utiliser Agent Explore)
 
-## Critère de scission — à vérifier AVANT de composer l'équipe
+## Critère de scission : à vérifier AVANT de composer l'équipe
 
 Ne scinder le travail en plusieurs teammates QUE si au moins un critère est vrai :
 
@@ -42,20 +42,20 @@ Ne scinder le travail en plusieurs teammates QUE si au moins un critère est vra
 - **Garde-fous différents** (ex : producteur vs challenger à mandat adverse)
 
 Sinon : UN teammate qui boucle. Une mécanique séquentielle (« chercher → extraire → résumer »)
-= 1 teammate, jamais 3 — scinder par étape mécanique est de la sur-ingénierie, pas de la rigueur.
+= 1 teammate, jamais 3 : scinder par étape mécanique est de la sur-ingénierie, pas de la rigueur.
 
-## Règle 80/20 — la spec de la tâche prime sur le persona
+## Règle 80/20 : la spec de la tâche prime sur le persona
 
 80 % de l'effort dans la description de la tâche et sa sortie attendue, 20 % dans le rôle.
 Un persona affûté ne rattrape jamais un mandat flou. Chaque teammate spawné reçoit OBLIGATOIREMENT :
 
-- **1 tâche = 1 objectif** — jamais « analyse ET corrige ET documente » dans un même mandat
+- **1 tâche = 1 objectif** : jamais « analyse ET corrige ET documente » dans un même mandat
 - **Sortie attendue explicite** : format (fichier, diff, liste), structure (sections attendues),
   marqueurs de qualité (path:line, preuves, tests référencés)
 
 Les blocs « Sortie attendue par teammate » des templates ci-dessous sont à adapter, jamais à supprimer.
 
-## Plafonds — valables pour tous les templates
+## Plafonds : valables pour tous les templates
 
 - **3 agents par défaut.** 4 ou 5 seulement si l'utilisateur le demande ou l'accepte ; jamais plus de 5
   sans son accord.
@@ -66,7 +66,7 @@ Les blocs « Sortie attendue par teammate » des templates ci-dessous sont à ad
 
 ---
 
-## Template 1 — Production + Relecture (standard, 3 agents)
+## Template 1 : production + relecture (standard, 3 agents)
 
 Pour une feature ou un module. La session principale écrit d'abord le contrat (interfaces, flux de
 données, arbitrages tranchés) : les deux producteurs partent de lui sans s'attendre.
@@ -102,7 +102,7 @@ Renfort possible, sur demande ou accord de l'utilisateur : un "architecte" qui �
 autres (arbitrages structurants encore ouverts), un second relecteur dédié à la sécurité (connexion,
 droits, cloisonnement entre clients).
 
-## Template 2 — Debug par hypothèses concurrentes
+## Template 2 : debug par hypothèses concurrentes
 
 Pour les bugs difficiles multi-couche :
 
@@ -119,7 +119,7 @@ Crée une agent team pour investiguer {description du bug}.
 
 Sortie attendue par investigateur (1 tâche = 1 objectif) :
 - hypothèse + verdict CONFIRMÉE / RÉFUTÉE + preuves sourcées
-  (logs, requête, path:line) — jamais d'interprétation sans fait
+  (logs, requête, path:line), jamais d'interprétation sans fait
 
 Règles adversariales :
 - Chaque investigateur doit non seulement prouver sa théorie mais
@@ -131,7 +131,7 @@ Règles adversariales :
 - Produire un post-mortem à la fin : cause racine + fix + leçons (1 fichier .md)
 ```
 
-## Template 3 — Refactoring cross-repo
+## Template 3 : refactoring cross-repo
 
 Pour les refactorings qui touchent plusieurs repos wincorp :
 
@@ -167,7 +167,7 @@ Selon le repo ciblé, injecter les conventions appropriées :
 |------|------------|
 | wincorp-mimir | Python 3.12+, pytest, Ruff, Decimal pour les montants, typage strict |
 | wincorp-heimdall | Python 3.12+, FastAPI, pytest-asyncio, Supabase asyncpg, JWT auth |
-| wincorp-bifrost | TypeScript strict, Next.js 14 App Router, React 19, Tailwind, @supabase/ssr |
+| wincorp-bifrost | TypeScript strict, Next.js 15 App Router, React 19, Tailwind, @supabase/ssr |
 | wincorp-thor | TypeScript, Playwright, Claude Vision, profiles YAML |
 
 ## Consommation de tokens
