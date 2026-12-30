@@ -15,7 +15,7 @@ Source : adapté de `bmad-distillator` (BMAD-METHOD v6, 2026-04-08).
 - MANDATORY : Execute ALL steps IN EXACT ORDER
 - HALT immediately on missing inputs
 - NEVER summarize: preserve all facts. Strip only redundancy, formatting overhead, and prose connectors.
-- Respecter `.claude/rules/05-skill-writing.md` (convention d'écriture des skills) avant toute modification de cette skill
+- Respecter `wincorp-skills/CONVENTION-SKILLS.md` (convention d'écriture des skills) avant toute modification de cette skill
 
 ## Inputs
 

@@ -18,7 +18,7 @@ Rituel **léger et générique** de fin de session : repère les repos modifiés
 - Jamais `git push --force`. Jamais `git add` d'un `.env`, d'une clé ou d'un token.
 - **Ne jamais committer/pousser `wincorp-garm`** (coffre secrets, exclu des boucles).
 - Un test qui échoue se corrige **avant** le commit (« Fait » = vérifié).
-- Respecter `.claude/rules/05-skill-writing.md` avant toute modification de cette skill.
+- Respecter `wincorp-skills/CONVENTION-SKILLS.md` avant toute modification de cette skill.
 
 ## INITIALIZATION
 

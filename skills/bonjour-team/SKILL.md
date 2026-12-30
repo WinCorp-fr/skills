@@ -16,7 +16,7 @@ Rituel **léger et générique** de début de session pour tout dev WinCorp. Met
 - Lecture seule : **aucun commit ni push** ici (c'est le rôle de `/bonne-nuit-team`).
 - Jamais de `git pull` sur un repo aux modifs locales non commitées → signaler et passer au suivant.
 - Aucun secret en clair n'est manipulé : on appelle le script du coffre, on ne lit jamais une valeur déchiffrée.
-- Respecter `.claude/rules/05-skill-writing.md` avant toute modification de cette skill.
+- Respecter `wincorp-skills/CONVENTION-SKILLS.md` avant toute modification de cette skill.
 
 ## INITIALIZATION
 
